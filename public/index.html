@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Hearsay · who heard your WSPR beacon</title>
+<meta name="description" content="Hearsay shows who heard your WSPR beacon, where, and when the bands open. Runs in your browser with public wspr.live and NOAA data.">
+<meta name="theme-color" content="#0a0f22">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="hearsay.css?v=d5157fafe8">
+<script>
+  // Hearsay starts the dashboards itself. Pick the theme before anything paints.
+  window.HEARSAY_NO_AUTO = true;
+  try { var s = JSON.parse(localStorage.getItem("hearsay-settings") || "{}"); if (s.theme) document.documentElement.dataset.theme = s.theme; if (s.accent) document.documentElement.style.setProperty("--hs-accent", s.accent); } catch (e) {}
+</script>
+</head>
+<body>
+<div id="app"><noscript>Hearsay needs JavaScript turned on.</noscript></div>
+<script src="hearsay.js?v=d5157fafe8"></script>
+</body>
+</html>
