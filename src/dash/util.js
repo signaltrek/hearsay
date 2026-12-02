@@ -76,7 +76,7 @@ export const nowHour = () => (PREF.utc ? new Date().getUTCHours() : new Date().g
 export const dayStart = (t) => { const d = new Date(t); if (PREF.utc) d.setUTCHours(0, 0, 0, 0); else d.setHours(0, 0, 0, 0); return d; };
 
 export function panel(title, note, body, cls) {
-  return el("section", { cls: "wd-panel" + (cls ? " " + cls : "") }, [el("h3", { text: title }), note ? el("p", { cls: "wd-note", text: note }) : null].concat(body));
+  return el("section", { cls: "wd-panel" + (cls ? " " + cls : "") }, [el("h3", { text: title }), note ? el("p", { cls: "wd-note wd-desc", text: note }) : null].concat(body));
 }
 
 

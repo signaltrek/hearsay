@@ -16,10 +16,10 @@ Made by Johnny Twist, W5KV, with [Claude](https://claude.ai) by Anthropic. I des
 The gear button opens settings:
 
 - **Stations**: up to six callsigns, each with an optional label. The grid square is found from your spots, or you can set it.
-- **Look**: five themes (Night sky, Black, Ocean, Ember, High contrast), any accent color, and a size slider for text and charts.
+- **Look**: five themes (Night sky, Black, Ocean, Ember, High contrast), any accent color, and a size slider for text and charts. You can hide the explanations above and below each chart, on the wall display only or everywhere, so the charts get more room on a small screen. The small "by W5KV" link at the top can be turned off here too.
 - **Units and time**: kilometers or miles, local time or UTC in the charts, 12 or 24-hour clock.
 - **Panels**: hide any panel you don't use. Hidden panels don't fetch data.
-- **Wall display**: how long each panel shows, which panels to include, and whether to cycle through all your stations.
+- **Wall display**: rotate through panels (every 10 seconds up to every 10 minutes, and which panels to include) or stay on one panel, such as the globe, and whether to cycle through all your stations.
 - **Back up or move**: save settings to a file and load them on another computer.
 
 Install it like an app: in Chrome or Edge use the install button in the address bar; on a phone, "Add to Home Screen". It then opens in its own window.
@@ -43,7 +43,10 @@ https://…/hearsay/?call=K1ABC&kiosk=1&theme=black&units=mi&secs=30
 | `time` | `local` or `utc` |
 | `clock` | `auto`, `12` or `24` |
 | `scale` | text and chart size in percent, 70 to 160 |
-| `secs` | seconds per panel on the wall display |
+| `secs` | seconds per panel on the wall display, 8 to 600 |
+| `hold` | stay on this one panel on the wall display, e.g. `map` |
+| `plain` | hide the explanations around each chart: `wall` (wall display only) or `all` |
+| `credit` | `0` hides the "by W5KV" link |
 | `slides` | wall display panels, comma separated: `map,now,replay,heat,timeline,reach,where,grey,skip,hourdist,rose,perwatt,scatter,nb,freq,top,records,year,space,flux,rxheard` |
 | `hide` | panels to hide on the dashboard, same names |
 
@@ -64,7 +67,7 @@ Any Pi that runs Raspberry Pi OS with the desktop (Pi 3B+ or newer recommended) 
 
 To undo: `bash hearsay-kiosk.sh --remove`.
 
-On the wall display: Esc leaves, the arrow keys step through panels, and moving the mouse shows a close button.
+On the wall display, moving the mouse or tapping the screen shows the controls: back, pause, next and close. On a keyboard, the arrow keys step through panels, P pauses and Esc leaves.
 
 ## Hosting your own copy
 

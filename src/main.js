@@ -5,7 +5,7 @@ import { registerSource } from "./dash/source.js";
 import { PREF } from "./dash/util.js";
 import * as D from "./data.js";
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const KEY = "hearsay-settings";
 
 /* ---------------- panels the dashboards draw (matched by title) ---------------- */
@@ -62,7 +62,9 @@ const DEFAULTS = {
   hidden: [],
   refresh: 10,
   anonymize: true,
-  kiosk: { secs: 20, cycle: true, slides: ["map", "now", "replay", "heat", "reach", "where", "grey", "timeline", "space", "year", "records"] },
+  credit: true, // the small "by W5KV" link in the top bar
+  plain: "off", // hide the explanations around each chart: "off", "wall" (wall display only) or "all"
+  kiosk: { secs: 20, cycle: true, hold: "", slides: ["map", "now", "replay", "heat", "reach", "where", "grey", "timeline", "space", "year", "records"] },
 };
 
 /* ---------------- small DOM helpers ---------------- */
@@ -98,7 +100,14 @@ const ICON = {
   tv: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" d="M3 5h18v12H3zM8 21h8"/></svg>',
   share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>',
   x: '<svg viewBox="0 0 24 24" aria-hidden="true"><path stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M6 6l12 12M18 6 6 18"/></svg>',
+  prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6 5h2.4v14H6zM20 5v14L9.5 12z"/></svg>',
+  next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.6 5H18v14h-2.4zM4 5v14l10.5-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6.5 5h4v14h-4zM13.5 5h4v14h-4z"/></svg>',
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 4.5v15L19.5 12z"/></svg>',
 };
+const W5KV = "https://w5kv.com/";
+const SECS = [10, 15, 20, 30, 45, 60, 120, 300, 600];
+const secsText = (n) => (n < 60 ? n + " seconds" : n === 60 ? "1 minute" : n % 60 ? Math.round(n / 6) / 10 + " minutes" : n / 60 + " minutes");
 
 /* ---------------- settings ---------------- */
 function readSaved() {
@@ -121,10 +130,14 @@ function sanitize(s) {
   o.clock = ["12", "24"].includes(o.clock) ? o.clock : "auto";
   o.refresh = [5, 10, 15, 30, 60].includes(+o.refresh) ? +o.refresh : 10;
   o.hidden = (Array.isArray(o.hidden) ? o.hidden : []).filter((k) => ALL_PANELS.some((p) => p[0] === k));
-  o.kiosk.secs = Math.min(300, Math.max(8, +o.kiosk.secs || 20));
+  o.kiosk.secs = Math.min(600, Math.max(8, +o.kiosk.secs || 20));
+  o.kiosk.hold = ALL_PANELS.some((p) => p[0] === o.kiosk.hold) ? o.kiosk.hold : "";
+  o.kiosk.cycle = o.kiosk.cycle !== false;
   o.kiosk.slides = (Array.isArray(o.kiosk.slides) ? o.kiosk.slides : []).filter((k) => ALL_PANELS.some((p) => p[0] === k));
   if (!o.kiosk.slides.length) o.kiosk.slides = clone(DEFAULTS.kiosk.slides);
   o.anonymize = o.anonymize !== false;
+  o.credit = o.credit !== false;
+  o.plain = ["wall", "all"].includes(o.plain) ? o.plain : "off";
   return o;
 }
 let S = readSaved() || clone(DEFAULTS);
@@ -141,7 +154,9 @@ let shared = null;
     if (calls.join(",") !== mine) shared = calls.map((call) => S.stations.find((s) => s.call === call) || { call, label: "", grid: "" });
   }
   // Look and wall-display settings can ride along in a link, so a Pi can be set up with no keyboard.
-  for (const k of ["theme", "units", "time", "scale", "clock"]) if (URLQ.has(k)) S[k] = URLQ.get(k);
+  for (const k of ["theme", "units", "time", "scale", "clock", "plain"]) if (URLQ.has(k)) S[k] = URLQ.get(k);
+  if (URLQ.has("credit")) S.credit = URLQ.get("credit") !== "0";
+  if (URLQ.has("hold")) S.kiosk.hold = URLQ.get("hold");
   if (URLQ.has("accent")) S.accent = "#" + URLQ.get("accent").replace(/^#/, "");
   if (URLQ.has("secs")) S.kiosk.secs = +URLQ.get("secs");
   if (URLQ.has("slides")) S.kiosk.slides = URLQ.get("slides").split(",");
@@ -167,6 +182,11 @@ function applyLook() {
   PREF.utc = S.time === "utc";
   PREF.hour12 = S.clock === "auto" ? undefined : S.clock === "12";
   PREF.miles = S.units === "mi";
+  r.classList.toggle("hs-plain-all", S.plain === "all");
+  r.classList.toggle("hs-plain-wall", S.plain === "wall");
+  const by = $(".hs-by");
+  if (by) by.hidden = !S.credit;
+  if (K) requestAnimationFrame(fit);
   const meta = $('meta[name="theme-color"]');
   if (meta) meta.content = { night: "#0a0f22", black: "#000000", ocean: "#061a24", ember: "#170c0b", contrast: "#000000" }[S.theme];
 }
@@ -239,6 +259,7 @@ function shell() {
   clockEl = h("div", { cls: "hs-clock", "aria-label": "Clock" });
   const top = h("header", { cls: "hs-top" }, [
     h("a", { cls: "hs-brand", href: "./", "aria-label": "Hearsay home", onclick: (e) => { if (!saved && !shared) return; e.preventDefault(); show(firstId()); } }, [h("span", { cls: "hs-logo", html: logo() }), h("span", { text: "Hearsay" })]),
+    h("a", { cls: "hs-by", href: W5KV, target: "_blank", rel: "noopener", title: "Hearsay is made by W5KV. You can hide this link in Settings.", text: "by W5KV", hidden: !S.credit }),
     tabsNav,
     h("div", { cls: "hs-actions" }, [
       clockEl,
@@ -490,6 +511,11 @@ function openSettings() {
   drawList();
   body.append(sec("Stations", [list], "Up to six. The grid is found from your spots; set it here only if that's wrong. Two or more stations add a Side by side view."));
 
+  const seg = (name, opts, val, fn) => h("div", { cls: "hs-seg", role: "radiogroup", "aria-label": name }, opts.map(([v, t]) =>
+    h("button", { type: "button", role: "radio", "aria-checked": val() === v ? "true" : "false", text: t, onclick: (e) => {
+      fn(v); $$("button", e.currentTarget.parentNode).forEach((b) => b.setAttribute("aria-checked", b === e.currentTarget ? "true" : "false"));
+    } })));
+
   // Look
   const themeRow = h("div", { cls: "hs-swatches", role: "radiogroup", "aria-label": "Theme" }, THEMES.map(([k, name]) =>
     h("button", { type: "button", role: "radio", "aria-checked": S.theme === k ? "true" : "false", cls: "hs-theme hs-theme-" + k, onclick: (e) => {
@@ -509,13 +535,13 @@ function openSettings() {
     h("div", { cls: "hs-field" }, [h("span", { text: "Theme" }), themeRow]),
     h("div", { cls: "hs-field" }, [h("span", { text: "Accent color" }), accentRow]),
     h("div", { cls: "hs-field" }, [h("span", { text: "Size" }), h("div", { cls: "hs-range" }, [scale, scaleOut])]),
+    h("div", { cls: "hs-field" }, [h("span", { text: "Explanations" }), h("select", { "aria-label": "Explanations", onchange: (e) => { S.plain = e.target.value; changed(); } },
+      [["off", "Show"], ["wall", "Hide on the wall display"], ["all", "Hide everywhere"]].map(([v, t]) => h("option", { value: v, text: t, selected: S.plain === v ? "selected" : null })))]),
+    h("p", { cls: "hs-help", text: "The sentences above and below each chart. Hiding them gives the charts more room, so on a small screen like a 7-inch display everything is drawn larger. Labels inside the charts stay." }),
+    h("label", { cls: "hs-check" }, [h("input", { type: "checkbox", checked: S.credit, onchange: (e) => { S.credit = e.target.checked; changed(); } }), "Show the \u201cby W5KV\u201d link at the top"]),
   ]));
 
   // Units and time
-  const seg = (name, opts, val, fn) => h("div", { cls: "hs-seg", role: "radiogroup", "aria-label": name }, opts.map(([v, t]) =>
-    h("button", { type: "button", role: "radio", "aria-checked": val() === v ? "true" : "false", text: t, onclick: (e) => {
-      fn(v); $$("button", e.currentTarget.parentNode).forEach((b) => b.setAttribute("aria-checked", b === e.currentTarget ? "true" : "false"));
-    } })));
   body.append(sec("Units and time", [
     h("div", { cls: "hs-field" }, [h("span", { text: "Distance" }), seg("Distance", [["km", "Kilometers"], ["mi", "Miles"]], () => S.units, (v) => { S.units = v; changed("redraw"); })]),
     h("div", { cls: "hs-field" }, [h("span", { text: "Times in charts" }), seg("Times", [["local", "Local time"], ["utc", "UTC"]], () => S.time, (v) => { S.time = v; changed("redraw"); })]),
@@ -530,9 +556,9 @@ function openSettings() {
   body.append(sec("Panels", groups, "Hidden panels don't load any data. They still show on the wall display if you pick them there."));
 
   // Wall display
-  const kSecs = h("select", { "aria-label": "Seconds per panel", onchange: (e) => { S.kiosk.secs = +e.target.value; changed(); } },
-    [10, 15, 20, 30, 45, 60, 120].map((n) => h("option", { value: String(n), text: n + " seconds", selected: S.kiosk.secs === n ? "selected" : null })));
-  const kGroups = PANELS.map(([g, items]) => h("fieldset", { cls: "hs-group" }, [h("legend", { text: g })].concat(items.map(([k, label]) =>
+  const optSecs = (val, label, fn) => h("select", { "aria-label": label, onchange: (e) => fn(+e.target.value) },
+    (SECS.includes(val) ? SECS : SECS.concat(val).sort((a, b) => a - b)).map((n) => h("option", { value: String(n), text: secsText(n), selected: val === n ? "selected" : null })));
+  const kGroups = () => PANELS.map(([g, items]) => h("fieldset", { cls: "hs-group" }, [h("legend", { text: g })].concat(items.map(([k, label]) =>
     h("label", { cls: "hs-check" }, [h("input", { type: "checkbox", checked: S.kiosk.slides.includes(k), onchange: (e) => {
       const order = ALL_PANELS.map((p) => p[0]);
       const set = new Set(S.kiosk.slides); if (e.target.checked) set.add(k); else set.delete(k);
@@ -540,11 +566,31 @@ function openSettings() {
       if (!S.kiosk.slides.length) { S.kiosk.slides = [k]; e.target.checked = true; toast("The wall display needs at least one panel."); }
       changed();
     } }), label])))));
+  const kBox = h("div");
+  const drawWall = () => {
+    kBox.textContent = "";
+    const hold = !!S.kiosk.hold, many = S.stations.length > 1;
+    kBox.append(h("div", { cls: "hs-field" }, [h("span", { text: "Panels" }), seg("Wall display panels", [["rotate", "Rotate through panels"], ["hold", "Stay on one panel"]], () => (hold ? "hold" : "rotate"), (v) => {
+      S.kiosk.hold = v === "hold" ? S.kiosk.hold || S.kiosk.slides[0] || "map" : "";
+      changed(); drawWall();
+    })]));
+    if (hold) {
+      kBox.append(h("div", { cls: "hs-field" }, [h("span", { text: "Panel to show" }), h("select", { "aria-label": "Panel to show", onchange: (e) => { S.kiosk.hold = e.target.value; changed(); } },
+        PANELS.map(([g, items]) => h("optgroup", { label: g }, items.map(([k, label]) => h("option", { value: k, text: label, selected: S.kiosk.hold === k ? "selected" : null })))))]));
+      if (many) {
+        kBox.append(h("label", { cls: "hs-check" }, [h("input", { type: "checkbox", checked: S.kiosk.cycle, onchange: (e) => { S.kiosk.cycle = e.target.checked; changed(); drawWall(); } }), "Switch between my stations"]));
+        if (S.kiosk.cycle) kBox.append(h("div", { cls: "hs-field" }, [h("span", { text: "Switch stations every" }), optSecs(S.kiosk.secs, "Switch stations every", (n) => { S.kiosk.secs = n; changed(); })]));
+      }
+    } else {
+      kBox.append(h("div", { cls: "hs-field" }, [h("span", { text: "Change panels every" }), optSecs(S.kiosk.secs, "Change panels every", (n) => { S.kiosk.secs = n; changed(); })]));
+      if (many) kBox.append(h("label", { cls: "hs-check" }, [h("input", { type: "checkbox", checked: S.kiosk.cycle, onchange: (e) => { S.kiosk.cycle = e.target.checked; changed(); } }), "Cycle through all my stations"]));
+      kBox.append(h("details", { cls: "hs-more" }, [h("summary", { text: "Panels on the wall display" })].concat(kGroups())));
+    }
+  };
+  drawWall();
   body.append(sec("Wall display", [
-    h("div", { cls: "hs-field" }, [h("span", { text: "Each panel shows for" }), kSecs]),
-    h("label", { cls: "hs-check" }, [h("input", { type: "checkbox", checked: S.kiosk.cycle, onchange: (e) => { S.kiosk.cycle = e.target.checked; changed(); } }), "Cycle through all my stations"]),
-    h("details", { cls: "hs-more" }, [h("summary", { text: "Panels on the wall display" })].concat(kGroups)),
-    h("p", { cls: "hs-help", text: "Start it with the screen button at the top. For a Raspberry Pi or a spare screen, copy the wall display link: it opens straight into this view with your stations and look. Press Esc, or move the mouse and press \u00d7, to leave." }),
+    kBox,
+    h("p", { cls: "hs-help", text: "Start it with the screen button at the top. Move the mouse or tap the screen to show the controls: back, pause, next and close. The arrow keys step through panels, P pauses and Esc leaves. For a Raspberry Pi or a spare screen, copy the wall display link: it opens straight into this view with your stations and look." }),
     h("div", { cls: "hs-buttons" }, [h("button", { type: "button", cls: "hs-btn", text: "Copy wall display link", onclick: () => {
       const link = kioskLink();
       if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(link).then(() => toast("Copied: " + link), () => toast(link)); else toast(link);
@@ -590,15 +636,23 @@ function kioskLink() {
   u.searchParams.set("call", stations().map((s) => s.call).join(","));
   u.searchParams.set("kiosk", "1");
   // carry any non-default look and wall-display choices
-  for (const k of ["theme", "units", "time", "clock", "scale"]) if (S[k] !== DEFAULTS[k]) u.searchParams.set(k, S[k]);
+  for (const k of ["theme", "units", "time", "clock", "scale", "plain"]) if (S[k] !== DEFAULTS[k]) u.searchParams.set(k, S[k]);
   if (S.accent !== DEFAULTS.accent) u.searchParams.set("accent", S.accent.slice(1));
   if (S.kiosk.secs !== DEFAULTS.kiosk.secs) u.searchParams.set("secs", S.kiosk.secs);
-  if (S.kiosk.slides.join() !== DEFAULTS.kiosk.slides.join()) u.searchParams.set("slides", S.kiosk.slides.join(","));
+  if (S.kiosk.hold) u.searchParams.set("hold", S.kiosk.hold);
+  else if (S.kiosk.slides.join() !== DEFAULTS.kiosk.slides.join()) u.searchParams.set("slides", S.kiosk.slides.join(","));
   return u.toString();
 }
 
 /* ---------------- wall display ---------------- */
 let K = null;
+// The panels the wall display shows: just one when it's set to stay on a panel.
+const kSlides = () => (S.kiosk.hold ? [S.kiosk.hold] : S.kiosk.slides);
+// A tap on a hidden control first shows the controls; it shouldn't also press the button underneath.
+const kBtn = (icon, label, fn, cls) => h("button", { type: "button", cls: "hs-icon " + (cls || ""), title: label, "aria-label": label, html: ICON[icon], onclick: () => {
+  if (K && Date.now() - K.woke < 450) return;
+  fn();
+} });
 function startKiosk() {
   if (K) return;
   const html = document.documentElement;
@@ -610,24 +664,33 @@ function startKiosk() {
     h("span", { cls: "hs-klive" }),
     h("span", { cls: "hs-kclock" }),
     h("span", { cls: "hs-kdots", "aria-hidden": "true" }),
-    h("button", { type: "button", cls: "hs-icon hs-kexit", title: "Leave wall display", "aria-label": "Leave wall display", html: ICON.x, onclick: stopKiosk }),
+    h("span", { cls: "hs-kctl" }, [
+      kBtn("prev", "Previous panel", prev),
+      kBtn("pause", "Pause", togglePause, "hs-kpause"),
+      kBtn("next", "Next panel", next),
+    ]),
+    kBtn("x", "Leave wall display", stopKiosk, "hs-kexit"),
   ]);
   app.append(bar);
-  K = { bar, i: -1, st: 0, timer: 0, ro: new ResizeObserver(() => { if (!fitting) requestAnimationFrame(fit); }), cur: null, idle: 0 };
+  K = { bar, i: -1, st: 0, timer: 0, ro: new ResizeObserver(() => { if (!fitting) requestAnimationFrame(fit); }), cur: null, idle: 0, woke: 0, paused: false };
+  // A data refresh redraws the dashboard underneath; put the same panel straight back.
+  K.watch = setInterval(() => { if (K && K.cur && !K.cur.isConnected) { K.i--; next(true); } }, 2000);
   try { if (document.fullscreenEnabled && !document.fullscreenElement && !URLQ.has("kiosk")) document.documentElement.requestFullscreen().catch(() => {}); } catch (e) {}
   try { navigator.wakeLock && navigator.wakeLock.request("screen").then((l) => { K && (K.lock = l); }).catch(() => {}); } catch (e) {}
   document.addEventListener("keydown", kKey);
   document.addEventListener("pointermove", kWake);
+  document.addEventListener("pointerdown", kWake, true);
   K.st = Math.max(0, stations().findIndex((s) => "s:" + s.call === current));
   next();
 }
 function stopKiosk() {
   if (!K) return;
-  clearTimeout(K.timer); K.ro.disconnect(); K.bar.remove();
+  clearTimeout(K.timer); clearInterval(K.watch); clearTimeout(K.idle); K.ro.disconnect(); K.bar.remove();
   try { K.lock && K.lock.release(); } catch (e) {}
   if (K.cur) { K.cur.classList.remove("hs-cur"); K.cur.style.cssText = ""; pauseReplay(K.cur); }
   document.removeEventListener("keydown", kKey);
   document.removeEventListener("pointermove", kWake);
+  document.removeEventListener("pointerdown", kWake, true);
   document.documentElement.classList.remove("hs-kiosk");
   K = null;
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -637,25 +700,52 @@ function stopKiosk() {
 function kKey(e) {
   if (e.key === "Escape") stopKiosk();
   else if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); next(); }
-  else if (e.key === "ArrowLeft") { K.i = Math.max(-1, K.i - 2); next(); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); prev(); }
+  else if (e.key === "p" || e.key === "P") togglePause();
 }
-function kWake() {
+function kWake(e) {
   if (!K) return;
+  if (!K.bar.classList.contains("hs-awake") && e && e.type === "pointerdown" && e.pointerType !== "mouse") K.woke = Date.now();
   K.bar.classList.add("hs-awake");
   clearTimeout(K.idle);
-  K.idle = setTimeout(() => K && K.bar.classList.remove("hs-awake"), 2500);
+  K.idle = setTimeout(() => K && K.bar.classList.remove("hs-awake"), 4000);
+}
+function prev() {
+  if (!K) return;
+  const n = kSlides().length;
+  if (K.i > 0) K.i -= 2;
+  else {
+    // step back to the last panel of the previous station when cycling
+    const list = stations();
+    if (S.kiosk.cycle && list.length > 1) K.st = (K.st - 1 + list.length) % list.length;
+    K.i = n - 2;
+  }
+  next(true);
+}
+function togglePause() {
+  if (!K) return;
+  K.paused = !K.paused;
+  const b = $(".hs-kpause", K.bar);
+  b.innerHTML = ICON[K.paused ? "play" : "pause"];
+  b.title = K.paused ? "Resume" : "Pause";
+  b.setAttribute("aria-label", b.title);
+  K.bar.classList.toggle("hs-paused", K.paused);
+  clearTimeout(K.timer);
+  if (!K.paused) K.timer = setTimeout(next, S.kiosk.secs * 1000);
+  kWake();
 }
 function pauseReplay(sec) {
   const b = sec && sec.querySelector(".wd-play");
   if (b && b.getAttribute("aria-label") === "Pause") b.click();
 }
-function next() {
+function next(stay) {
   if (!K) return;
   clearTimeout(K.timer);
   const list = stations();
-  const slides = S.kiosk.slides;
+  const slides = kSlides();
   K.i++;
-  if (K.i >= slides.length) { K.i = 0; if (S.kiosk.cycle && list.length > 1) K.st = (K.st + 1) % list.length; }
+  if (K.i >= slides.length) { K.i = 0; if (stay !== true && S.kiosk.cycle && list.length > 1) K.st = (K.st + 1) % list.length; }
+  if (K.st >= list.length) K.st = 0;
   const id = "s:" + list[K.st].call;
   if (current !== id) show(id);
   const rec = roots.get(id);
@@ -671,7 +761,12 @@ function next() {
       const btn = tabIdx != null && root.querySelectorAll(".wd-subtab")[tabIdx];
       if (btn) { btn.click(); tagPanels(root); sec = root.querySelector('section.wd-panel[data-hs="' + key + '"]'); }
     }
-    if (!sec) { if (tries < 1) { K.timer = setTimeout(() => tryShow(tries + 1), 800); return; } next(); return; }
+    if (!sec) {
+      if (tries < 1) { K.timer = setTimeout(() => tryShow(tries + 1), 800); return; }
+      // this panel isn't available for this station; with only one panel, wait and try again later
+      if (slides.length > 1) next(); else K.timer = setTimeout(() => tryShow(0), 30000);
+      return;
+    }
     const pane = sec.closest(".wd-subpane");
     if (pane && pane.hidden) {
       const idx = [...pane.parentNode.querySelectorAll(":scope > .wd-subpane")].indexOf(pane);
@@ -685,7 +780,9 @@ function next() {
     fit();
     window.dispatchEvent(new Event("resize"));
     if (key === "replay") setTimeout(() => { const b = sec.querySelector(".wd-play"); if (b && b.getAttribute("aria-label") === "Play") b.click(); }, 600);
-    K.timer = setTimeout(next, S.kiosk.secs * 1000);
+    // move on only if there's somewhere to go: more panels, or more stations to cycle through
+    const moving = slides.length > 1 || (S.kiosk.cycle && list.length > 1);
+    if (moving && !K.paused) K.timer = setTimeout(next, S.kiosk.secs * 1000);
   };
   tryShow(0);
 }
@@ -696,7 +793,8 @@ function kBar(root) {
   const l = $(".hs-klive", K.bar); l.textContent = "";
   if (live) l.append(live.cloneNode(true));
   const dots = $(".hs-kdots", K.bar); dots.textContent = "";
-  S.kiosk.slides.forEach((k, i) => dots.append(h("i", { cls: i === K.i ? "on" : "" })));
+  const slides = kSlides();
+  if (slides.length > 1) slides.forEach((k, i) => dots.append(h("i", { cls: i === K.i ? "on" : "" })));
   tickClock();
 }
 // Size the current panel to fill the screen: pick the layout width whose shape best matches the
