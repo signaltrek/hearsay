@@ -5,7 +5,7 @@ import { registerSource } from "./dash/source.js";
 import { PREF } from "./dash/util.js";
 import * as D from "./data.js";
 
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 const KEY = "hearsay-settings";
 
 /* ---------------- panels the dashboards draw (matched by title) ---------------- */
@@ -798,7 +798,8 @@ function kBar(root) {
   tickClock();
 }
 // Size the current panel to fill the screen: pick the layout width whose shape best matches the
-// screen, then scale it up or down to fit.
+// screen, then zoom it up or down to fit. CSS zoom lays the panel out again at the larger size, so
+// text and lines are drawn sharp; a transform would stretch a small picture and look fuzzy on big monitors.
 let fitting = false;
 function fit() {
   if (!K || !K.cur) return;
@@ -806,6 +807,7 @@ function fit() {
   const sec = K.cur;
   const W = window.innerWidth, H = window.innerHeight - K.bar.offsetHeight - 16;
   sec.style.transform = "";
+  sec.style.zoom = "";
   let best = null;
   for (const L of [520, 640, 760, 900, 1060, 1240, 1440]) {
     if (L > W * 1.6 && best) break;
@@ -815,8 +817,15 @@ function fit() {
     const area = s * L * s * hh;
     if (!best || area > best.area * 1.02) best = { L, s, area };
   }
+  const z = Math.floor(best.s * 1000) / 1000;
   sec.style.width = best.L + "px";
-  sec.style.transform = "translate(-50%, 0) scale(" + best.s.toFixed(3) + ")";
+  sec.style.zoom = z;
+  // Browsers differ on whether zoom also scales left/top, so measure it and place the panel in whole pixels.
+  const top = K.bar.offsetHeight + 8;
+  sec.style.left = "100px"; sec.style.top = "100px";
+  const f = sec.getBoundingClientRect().left / 100 || 1;
+  sec.style.left = Math.round((W - best.L * z) / 2) / f + "px";
+  sec.style.top = top / f + "px";
   fitting = false;
 }
 window.addEventListener("resize", () => { if (K) fit(); });

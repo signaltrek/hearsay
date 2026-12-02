@@ -142,7 +142,7 @@ html[data-theme=contrast] .w5kv-wspr .wd-axis{fill:#e2e6f0}
 .hs-kiosk .wd-deep-head,.hs-kiosk .wd-subtabs,.hs-kiosk .wd-foot,.hs-kiosk .hs-pairpick{display:none!important}
 .hs-kiosk .hs-main{zoom:1}
 .hs-kiosk .wd-panel:not(.hs-cur){display:none!important}
-.hs-kiosk .wd-panel.hs-cur{display:block!important;position:fixed;z-index:20;left:50%;top:calc(var(--hs-kbar,52px) + 8px);transform-origin:top center;margin:0;max-width:none}
+.hs-kiosk .wd-panel.hs-cur{display:block!important;position:fixed;z-index:20;left:0;top:60px;margin:0;max-width:none;backdrop-filter:none}
 .hs-kbar{position:fixed;left:0;right:0;top:0;z-index:40;height:52px;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--hs-line);
   background:color-mix(in srgb,var(--hs-bg) 85%,transparent)}
 .hs-kbar .hs-logo{width:26px;height:26px}
