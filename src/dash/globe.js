@@ -53,13 +53,15 @@ export function globePanel(opts) {
   const io = "IntersectionObserver" in window ? new IntersectionObserver((e) => { visible = e[0].isIntersecting; }, { threshold: 0.05 }) : null;
   if (io) io.observe(canvas);
 
+  let zoomK = 1, zoomAt = -1e9;
   function resize() {
     const w = canvas.clientWidth || 600;
     // Draw at the size the globe really takes on screen. On a wall display the panel is zoomed up,
     // and a canvas drawn at its small layout size would look soft.
-    const shown = canvas.getBoundingClientRect().width;
-    const k = shown && w ? Math.max(1, shown / w) : 1;
-    const r = Math.round(Math.min(Math.min(2, window.devicePixelRatio || 1) * k, 2600 / w) * 100) / 100;
+    // (Read from the zoom settings themselves: Safari's getBoundingClientRect ignores zoom.)
+    const t = performance.now();
+    if (t - zoomAt > 1000) { zoomAt = t; zoomK = 1; for (let e = canvas; e; e = e.parentElement) zoomK *= parseFloat(getComputedStyle(e).zoom) || 1; }
+    const r = Math.round(Math.min(Math.min(2, window.devicePixelRatio || 1) * Math.max(1, zoomK), 2600 / w) * 100) / 100;
     if (w !== size || r !== dpr) {
       size = w; dpr = r;
       canvas.width = Math.round(w * r); canvas.height = Math.round(w * r);

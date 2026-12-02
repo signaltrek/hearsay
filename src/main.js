@@ -5,7 +5,7 @@ import { registerSource } from "./dash/source.js";
 import { PREF } from "./dash/util.js";
 import * as D from "./data.js";
 
-const VERSION = "1.1.1";
+const VERSION = "1.1.2";
 const KEY = "hearsay-settings";
 
 /* ---------------- panels the dashboards draw (matched by title) ---------------- */
@@ -801,6 +801,15 @@ function kBar(root) {
 // screen, then zoom it up or down to fit. CSS zoom lays the panel out again at the larger size, so
 // text and lines are drawn sharp; a transform would stretch a small picture and look fuzzy on big monitors.
 let fitting = false;
+let zoomOffsets = null;
+function zoomScalesOffsets() {
+  if (zoomOffsets !== null) return zoomOffsets;
+  const p = h("div", { style: "position:fixed;left:100px;top:0;width:10px;height:10px;zoom:3;z-index:2147483647;pointer-events:auto" });
+  document.body.append(p);
+  zoomOffsets = document.elementFromPoint(315, 15) === p; // at 300-330 if left was scaled, 100-130 if not
+  p.remove();
+  return zoomOffsets;
+}
 function fit() {
   if (!K || !K.cur) return;
   fitting = true;
@@ -820,12 +829,11 @@ function fit() {
   const z = Math.floor(best.s * 1000) / 1000;
   sec.style.width = best.L + "px";
   sec.style.zoom = z;
-  // Browsers differ on whether zoom also scales left/top, so measure it and place the panel in whole pixels.
-  const top = K.bar.offsetHeight + 8;
-  sec.style.left = "100px"; sec.style.top = "100px";
-  const f = sec.getBoundingClientRect().left / 100 || 1;
+  // Zoom also scales the panel's own left and top in most browsers. Safari does that too but reports
+  // positions as if it didn't, so test it by hit-testing instead of trusting getBoundingClientRect.
+  const f = zoomScalesOffsets() ? z : 1;
   sec.style.left = Math.round((W - best.L * z) / 2) / f + "px";
-  sec.style.top = top / f + "px";
+  sec.style.top = (K.bar.offsetHeight + 8) / f + "px";
   fitting = false;
 }
 window.addEventListener("resize", () => { if (K) fit(); });
