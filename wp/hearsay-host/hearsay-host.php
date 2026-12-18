@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Hearsay
  * Description: Hosts Hearsay, a WSPR dashboard anyone can use for their own callsign, at /hearsay/. Hearsay runs in the visitor's browser and gets its data straight from wspr.live and NOAA, so this site only serves a few small static files.
- * Version: 1.2.1
+ * Version: 1.2.2
  * Author: W5KV
  * License: MIT
  */

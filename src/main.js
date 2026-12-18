@@ -12,7 +12,7 @@ import { exportStation } from "./exp/report.js";
 import { startTour, stopTour } from "./tour.js";
 import { embedCard } from "./embed.js";
 
-const VERSION = "1.2.1";
+const VERSION = "1.2.2";
 const KEY = "hearsay-settings";
 
 /* ---------------- panels the dashboards draw (matched by title) ---------------- */

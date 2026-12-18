@@ -1,7 +1,7 @@
 // Hearsay service worker: keeps the app itself available offline and quick to open.
 // Data from wspr.live and NOAA always goes to the network (the app caches that itself).
-const CACHE = "hearsay-2e89d735bb";
-const SHELL = ["./", "hearsay.js?v=2e89d735bb", "hearsay.css?v=2e89d735bb", "manifest.webmanifest", "icon.svg", "icon-192.png"];
+const CACHE = "hearsay-ac0817a83d";
+const SHELL = ["./", "hearsay.js?v=ac0817a83d", "hearsay.css?v=ac0817a83d", "manifest.webmanifest", "icon.svg", "icon-192.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => Promise.all(SHELL.map((u) => c.add(u).catch(() => {})))).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith("hearsay-") && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));

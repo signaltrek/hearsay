@@ -140,8 +140,10 @@ export function verdict(res, names, sign = 1) {
 }
 // The breakdowns that clearly favor one side, for a "but it depends" line.
 export function contrasts(res, names, sign = 1) {
-  const pick = (list, what) => list.filter((b) => b.ci && b.n >= 10 && Math.abs(b.est) >= 1.5 && (b.ci[0] * sign > 0.3 || b.ci[1] * sign < -0.3)).map((b) => ({ what, label: b.label, est: b.est * sign }));
-  const all = pick(res.byDist, "dist").concat(pick(res.byRegion, "region"), pick(res.byBand, "band"));
+  // Needs a clear signal from enough receivers. In before-and-after tests each band's own propagation
+  // changes between periods (12 m on a good day and a poor one), so bands are left out there.
+  const pick = (list, what) => list.filter((b) => b.ci && b.n >= 20 && b.rx >= 8 && Math.abs(b.est) >= 2 && (b.ci[0] * sign > 0.5 || b.ci[1] * sign < -0.5)).map((b) => ({ what, label: b.label, est: b.est * sign }));
+  const all = pick(res.byDist, "dist").concat(pick(res.byRegion, "region"), res.pair ? pick(res.byBand, "band") : []);
   if (!all.length) return null;
   const [ref, other] = sign > 0 ? [names.A, names.B] : [names.B, names.A];
   const best = all.slice().sort((a, b) => b.est - a.est)[0], worst = all.slice().sort((a, b) => a.est - b.est)[0];

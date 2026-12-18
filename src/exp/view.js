@@ -420,7 +420,7 @@ export function experimentsView(app) {
     grid.append(
       panelX("By distance", "Distance is a rough stand-in for take-off angle: short paths need high angles, long ones low angles. This is where antennas differ most.", [divBars(res.byDist, S, nm)], "xr-dist"),
       panelX("By region", "Where each configuration is heard better. Regions with few matched receivers have wide ranges.", [divBars(res.byRegion, S, nm)], "xr-region"),
-      panelX("By band", null, [divBars(res.byBand, S, nm)], "xr-band"),
+      panelX("By band", x.design === "pair" ? null : "In a before-and-after test these also pick up each band's own ups and downs between periods, so read them with care. The reference-beacon table shows the same comparison with the bands taken out.", [divBars(res.byBand, S, nm)], "xr-band"),
       panelX("By time of day", "Three-hour blocks in your " + (PREF.utc ? "UTC" : "local") + " time.", [divBars(res.byHour, S, nm)], "xr-hour"),
     );
     body.append(grid);
