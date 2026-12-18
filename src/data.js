@@ -2,12 +2,17 @@
 // Spots come from wspr.live (a public ClickHouse copy of wsprnet), space weather from NOAA SWPC.
 // Nothing goes through a server of ours, so any number of people can run Hearsay at once.
 import { gridCenter } from "./dash/util.js";
+import * as DEMO from "./demo.js";
 
 const DB = "https://db1.wspr.live/?query=";
 const SWPC = "https://services.swpc.noaa.gov/";
 const MAIN_TTL = 600;
 // part => how long a copy stays fresh (seconds)
-export const PART_TTL = { week: 1800, replay: 900, days: 43200, rec: 43200, first: 43200, nb: 21600, rx: 3600 };
+export const PART_TTL = { week: 1800, replay: 900, days: 43200, rec: 43200, first: 43200, nb: 21600, rx: 3600, health: 1800, cov: 1800 };
+// parts that follow the time-range selector
+const RANGED = new Set(["week", "cov"]);
+export const RANGE_H = [24, 72, 168, 336, 720];
+const rangeH = (h) => (RANGE_H.includes(+h) ? +h : 168);
 
 export const cleanCall = (c) => String(c || "").toUpperCase().replace(/[^A-Z0-9/]/g, "").slice(0, 15);
 export const validCall = (c) => /^(?=.*\d)[A-Z0-9/]{3,15}$/.test(c);
@@ -108,8 +113,8 @@ async function multi(subs, timeout) {
 const safeCall = (s) => String(s).replace(/[^A-Za-z0-9/-]/g, "");
 
 /* ---------- main dashboard ---------- */
-async function buildMain(c) {
-  const w = `FROM wspr.rx WHERE tx_sign = '${c}' AND time > now() - INTERVAL 7 DAY`;
+async function buildMain(c, H) {
+  const w = `FROM wspr.rx WHERE tx_sign = '${c}' AND time > now() - INTERVAL ${H} HOUR`;
   const d1 = "time > now() - INTERVAL 1 DAY";
   const r = await multi({
     tot: `SELECT tuple(toUInt32(countIf(${d1})), toUInt32(count()), toUInt32(uniq(rx_sign)), toUInt32(max(toUnixTimestamp(time))), argMax(tx_loc, time)) ${w}`,
@@ -117,6 +122,8 @@ async function buildMain(c) {
     rep: `SELECT tuple(rx_sign, round(any(rx_lat),2), round(any(rx_lon),2), band, toUInt32(count()) AS n, toInt32(max(snr)), round(avg(snr),1), toUInt32(max(distance)), toUInt32(any(azimuth)), toUInt32(max(toUnixTimestamp(time)))) ${w} GROUP BY rx_sign, band ORDER BY n DESC LIMIT 5000`,
     heat: `SELECT tuple(band, toUInt32(toHour(time, 'UTC')) AS h, toUInt32(count())) ${w} GROUP BY band, h`,
     tl: `SELECT tuple(band, toUInt32(toUnixTimestamp(toStartOfHour(time))) AS t, toUInt32(count())) ${w} GROUP BY band, t`,
+    // every 2-minute cycle heard in the last day: how often the beacon is usually heard
+    cyc: `SELECT tuple(toUInt32(toUnixTimestamp(time)) AS t, toUInt32(count())) FROM wspr.rx WHERE tx_sign = '${c}' AND time > now() - INTERVAL 1 DAY GROUP BY t ORDER BY t`,
   }, 45);
   const t = r.tot[0] || [0, 0, 0, 0, ""];
   const loc = String(t[4] || "").slice(0, 4).toUpperCase();
@@ -129,6 +136,8 @@ async function buildMain(c) {
     reporters: r.rep.map((x) => [safeCall(x[0]), +x[1], +x[2], +x[3], +x[4], +x[5], +x[6], +x[7], +x[8], +x[9]]).filter((x) => x[0]),
     heat: r.heat.map((b) => b.map(Number)),
     timeline: r.tl.map((b) => b.map(Number)).sort((a, b) => a[1] - b[1]),
+    cycles: r.cyc.map((x) => +x[0]).sort((a, b) => a - b),
+    range: H,
     fetched: now(),
   };
 }
@@ -154,8 +163,8 @@ function sunSql(la, lo) {
   return `degrees(asin(sin(radians(${la}))*sin(radians(${decl}))+cos(radians(${la}))*cos(radians(${decl}))*cos(radians(${ha}))))`;
 }
 
-async function buildPart(part, c, home) {
-  const w7 = `FROM wspr.rx WHERE tx_sign = '${c}' AND time > now() - INTERVAL 7 DAY`;
+async function buildPart(part, c, home, H) {
+  const w7 = `FROM wspr.rx WHERE tx_sign = '${c}' AND time > now() - INTERVAL ${H} HOUR`;
   const w365 = `FROM wspr.rx WHERE tx_sign = '${c}' AND time > now() - INTERVAL 365 DAY`;
   const reg = regSql("rx_lat", "rx_lon");
   const ns = "snr - power + 30"; // SNR scaled to 1 W
@@ -236,6 +245,23 @@ async function buildPart(part, c, home) {
       out.push([label.get(tx), +row[1], +row[2], +row[3], +row[4], Math.round(+row[5] / 10) * 10]);
     }
     return { nb: out, days: 3 };
+  }
+  if (part === "health") {
+    // the last 15 days in 24-hour slices counted back from now (0 = the last 24 hours),
+    // so today compares fairly with earlier days
+    const base = `SELECT time, band, rx_sign, drift, frequency, ${ns} AS ns, ${reg} AS reg FROM wspr.rx WHERE tx_sign = '${c}' AND time > now() - INTERVAL 15 DAY`;
+    return multi({
+      hl: `SELECT tuple(toUInt8(intDiv(toUInt32(toUnixTimestamp(now())) - toUInt32(toUnixTimestamp(time)), 86400)) AS d, if(grouping(band) = 1, toInt16(-99), toInt16(band)) AS b, if(grouping(reg) = 1, 'ALL', reg) AS rg, toUInt32(count()), toUInt32(uniq(rx_sign)), round(quantile(0.5)(ns), 1), toUInt32(countIf(drift != 0)), toUInt32(quantileExact(0.5)(frequency))) FROM (${base}) GROUP BY GROUPING SETS ((d, band, reg), (d, band), (d))`,
+    }, 45);
+  }
+  if (part === "cov") {
+    // grid squares that heard the beacon, and in how many separate hours: consistency, not volume
+    const sq = `FROM wspr.rx WHERE tx_sign = '${c}' AND time > now() - INTERVAL ${H} HOUR`;
+    const r = await multi({
+      g: `SELECT tuple(if(grouping(band) = 1, toInt16(-99), toInt16(band)) AS b, g, toUInt32(uniq(toStartOfHour(time))), toUInt32(count()), toUInt32(uniq(rx_sign)), round(quantile(0.5)(ns), 1)) FROM (SELECT time, band, rx_sign, ${ns} AS ns, upper(substring(rx_loc, 1, 4)) AS g ${sq} AND length(rx_loc) >= 4) GROUP BY GROUPING SETS ((band, g), (g))`,
+      hrs: `SELECT tuple(if(grouping(band) = 1, toInt16(-99), toInt16(band)) AS b, toUInt32(uniq(toStartOfHour(time)))) ${sq} GROUP BY GROUPING SETS ((band), ())`,
+    }, 45);
+    return { g: r.g.filter((x) => validGrid(String(x[1]))).map((x) => [+x[0], String(x[1]).toUpperCase(), +x[2], +x[3], +x[4], +x[5]]), hrs: r.hrs.map((x) => x.map(Number)) };
   }
   if (part === "rx") {
     const r = await multi({
@@ -343,35 +369,152 @@ async function cached(key, ttl, build) {
   return p;
 }
 
-export async function getMain(call) {
-  const c = cleanCall(call);
+const mainKey = (c, H) => "hs-c:" + c + ":main" + (H === 168 ? "" : ":" + H);
+export async function getMain(call, range) {
+  const c = cleanCall(call), H = rangeH(range);
   if (!validCall(c)) throw new Error("bad callsign");
-  const [{ v, stale }, k] = await Promise.all([cached("hs-c:" + c + ":main", MAIN_TTL, () => buildMain(c)), kp()]);
+  if (DEMO.isDemo(c)) return Object.assign(DEMO.main(H), { kp: await kp(), server_time: now() });
+  const [{ v, stale }, k] = await Promise.all([cached(mainKey(c, H), MAIN_TTL, () => buildMain(c, H)), kp()]);
   return Object.assign({}, v, { home: homeFor(c, v.detectedGrid), kp: k, server_time: now(), stale: stale || undefined });
 }
 
-export async function getPart(call, part) {
-  const c = cleanCall(call);
+export async function getPart(call, part, range) {
+  const c = cleanCall(call), H = RANGED.has(part) ? rangeH(range) : 168;
   if (!validCall(c) || !PART_TTL[part]) throw new Error("bad request");
-  let home = homeFor(c, (recall("hs-c:" + c + ":main") || { v: {} }).v.detectedGrid);
+  const withSolar = async (out) => {
+    if (part === "days" || part === "week" || part === "health") out.solar = await solar().catch(() => ({ days: [], monthly: [], flares: [] }));
+    return out;
+  };
+  if (DEMO.isDemo(c)) return withSolar({ call: c, part, home: DEMO.HOME, data: DEMO.part(part, H, opts.anonymize()), fetched: now(), server_time: now() });
+  const saved = recall(mainKey(c, 168)) || recall(mainKey(c, H)) || { v: {} };
+  let home = homeFor(c, saved.v.detectedGrid);
   const anonKey = part === "nb" ? (opts.anonymize() ? ":a" : ":n") : "";
-  const { v, stale } = await cached("hs-c:" + c + ":" + part + anonKey, PART_TTL[part], () => buildPart(part, c, home));
-  const out = { call: c, part, home, data: v, fetched: now(), server_time: now(), stale: stale || undefined };
-  if (part === "days" || part === "week") out.solar = await solar().catch(() => ({ days: [], monthly: [], flares: [] }));
-  return out;
+  const rKey = RANGED.has(part) && H !== 168 ? ":" + H : "";
+  const { v, stale } = await cached("hs-c:" + c + ":" + part + anonKey + rKey, PART_TTL[part], () => buildPart(part, c, home, H));
+  return withSolar({ call: c, part, home, data: v, fetched: now(), server_time: now(), stale: stale || undefined });
 }
 
-// Handler for the dashboards' "hs:" URLs: hs:main?call=X and hs:more?call=X&part=Y
+// Handler for the dashboards' "hs:" URLs: hs:main?call=X&range=H and hs:more?call=X&part=Y&range=H
 export function handle(url) {
   const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
-  if (url.startsWith("hs:main")) return getMain(q.get("call"));
-  if (url.startsWith("hs:more")) return getPart(q.get("call"), q.get("part"));
+  if (url.startsWith("hs:main")) return getMain(q.get("call"), q.get("range"));
+  if (url.startsWith("hs:more")) return getPart(q.get("call"), q.get("part"), q.get("range"));
   return Promise.reject(new Error("unknown " + url));
+}
+
+// The station's home square, from settings or its own recent spots.
+export function homeOf(call) {
+  const c = cleanCall(call);
+  if (DEMO.isDemo(c)) return Object.assign({}, DEMO.HOME);
+  let saved = null;
+  for (const H of [168].concat(RANGE_H)) { saved = recall(mainKey(c, H)); if (saved) break; }
+  return homeFor(c, saved ? saved.v.detectedGrid : "");
+}
+
+// Daily solar flux and A index (NOAA), for the experiment reports' propagation context.
+export const getSolar = () => solar().catch(() => ({ days: [], monthly: [], flares: [] }));
+
+/* ---------- antenna and station experiments ---------- */
+// exp: { design: "seq" | "pair", call, callB, segments: [{ cfg: "A"|"B", start, end }], bands: [], ref: { auto, calls } }
+// pw: { A: dBm or null, B: dBm or null } (null = use the power each spot reports)
+const tsec = (t) => Math.floor(+t) | 0;
+const winCond = (wins) => "(" + wins.map(([a, b]) => `(time >= toDateTime(${tsec(a)}) AND time < toDateTime(${tsec(b)}))`).join(" OR ") + ")";
+export function windows(exp, cfg, at) {
+  const t = at || now();
+  return (exp.segments || []).filter((s) => !cfg || s.cfg === cfg).map((s) => [s.start, Math.min(t, s.end || t)]).filter(([a, b]) => b > a);
+}
+// For the reference-beacon check (it reads every spot near you), keep the most recent 7 days of each configuration.
+function clipRecent(wins, secs) {
+  const out = []; let left = secs;
+  for (const [a, b] of wins.slice().sort((x, y) => y[1] - x[1])) {
+    if (left <= 0) break;
+    const a2 = Math.max(a, b - left); out.push([a2, b]); left -= b - a2;
+  }
+  return out;
+}
+function expSql(exp, pw) {
+  const c = cleanCall(exp.call), cB = cleanCall(exp.callB);
+  const pa = pw.A == null ? "power" : String(Math.round(pw.A * 10) / 10), pb = pw.B == null ? "power" : String(Math.round(pw.B * 10) / 10);
+  const bands = (exp.bands || []).map(Number).filter((b) => Number.isInteger(b) && b > -2 && b < 1300);
+  const bandCond = bands.length ? ` AND band IN (${bands.join(",")})` : "";
+  let condA, condB, where;
+  if (exp.design === "pair") {
+    condA = `(tx_sign = '${c}')`; condB = `(tx_sign = '${cB}')`;
+    where = `tx_sign IN ('${c}', '${cB}') AND ${winCond(windows(exp))}${bandCond}`;
+  } else {
+    condA = winCond(windows(exp, "A")); condB = winCond(windows(exp, "B"));
+    where = `tx_sign = '${c}' AND (${condA} OR ${condB})${bandCond}`;
+  }
+  return { c, cB, condA, condB, where, bandCond, nsA: `snr - ${pa} + 30`, nsB: `snr - ${pb} + 30` };
+}
+export async function getExperiment(exp, pw) {
+  if (DEMO.isDemo(exp.call)) return DEMO.experiment(exp, pw);
+  let home = homeOf(exp.call);
+  if (!home.grid) { try { await getMain(exp.call, 168); home = homeOf(exp.call); } catch (e) {} }
+  const q = expSql(exp, pw);
+  if (exp.design === "pair" ? !windows(exp).length : !windows(exp, "A").length || !windows(exp, "B").length) throw new Error("no periods");
+  const sig = JSON.stringify([exp.design, q.where, q.nsA, q.nsB, exp.ref || null]);
+  let hsh = 0; for (let i = 0; i < sig.length; i++) hsh = (hsh * 31 + sig.charCodeAt(i)) | 0;
+  const running = (exp.segments || []).some((s) => !s.end || s.end > now() - 3600);
+  const ttl = running ? 900 : 43200;
+  const res = await cached("hs-c:x:" + (hsh >>> 0).toString(36), ttl, async () => {
+    const sub = {
+      // same receiver, same band, same 3-hour block of the day, heard with both configurations
+      pairs: `SELECT tuple(band, rx_sign, toUInt8(intDiv(toHour(time, 'UTC'), 3)) AS hb, toUInt32(countIf(${q.condA})) AS n_a, toUInt32(countIf(${q.condB})) AS n_b, round(quantileIf(0.5)(${q.nsA}, ${q.condA}), 1), round(quantileIf(0.5)(${q.nsB}, ${q.condB}), 1), round(any(rx_lat), 2), round(any(rx_lon), 2), toUInt32(max(distance))) FROM wspr.rx WHERE ${q.where} GROUP BY band, rx_sign, hb HAVING n_a > 0 AND n_b > 0 ORDER BY n_a + n_b DESC LIMIT 15000`,
+      reach: `SELECT tuple(multiIf(${q.condA}, 'A', 'B') AS cfg, if(grouping(band) = 1, toInt16(-99), toInt16(band)) AS b, toUInt32(count()), toUInt32(uniq(rx_sign)), toUInt32(max(distance)), toUInt32(uniq(toStartOfHour(time))), round(quantile(0.5)(snr - power + 30), 1), toInt32(round(avg(power)))) FROM wspr.rx WHERE ${q.where} GROUP BY GROUPING SETS ((cfg, band), (cfg))`,
+      rg: `SELECT tuple(multiIf(${q.condA}, 'A', 'B') AS cfg, ${regSql("rx_lat", "rx_lon")} AS reg, toUInt32(uniq(rx_sign)), toUInt32(count())) FROM wspr.rx WHERE ${q.where} GROUP BY cfg, reg`,
+    };
+    if (exp.design === "pair") {
+      // both beacons decoded by the same receiver in the same 2-minute cycle
+      sub.same = `SELECT tuple(band, rx, hb, toUInt32(count()) AS n, round(quantile(0.5)(d), 1), round(any(la), 2), round(any(lo), 2), toUInt32(max(km))) FROM (SELECT band, rx_sign AS rx, toUInt8(intDiv(toHour(time, 'UTC'), 3)) AS hb, maxIf(${q.nsB}, ${q.condB}) - maxIf(${q.nsA}, ${q.condA}) AS d, any(rx_lat) AS la, any(rx_lon) AS lo, max(distance) AS km FROM wspr.rx WHERE ${q.where} GROUP BY time, band, rx_sign HAVING countIf(${q.condA}) > 0 AND countIf(${q.condB}) > 0) GROUP BY band, rx, hb`;
+    }
+    const r = await multi(sub, 60);
+    const out = {
+      pairs: r.pairs.map((x) => [+x[0], safeCall(x[1]), +x[2], +x[3], +x[4], +x[5], +x[6], +x[7], +x[8], +x[9]]).filter((x) => x[1]),
+      reach: r.reach.map((x) => [String(x[0]), +x[1], +x[2], +x[3], +x[4], +x[5], +x[6], +x[7]]),
+      rg: r.rg.map((x) => [String(x[0]), String(x[1]), +x[2], +x[3]]),
+      same: (r.same || []).map((x) => [+x[0], safeCall(x[1]), +x[2], +x[3], +x[4], +x[5], +x[6], +x[7]]).filter((x) => x[1]),
+      ref: null, refErr: null,
+    };
+    if (exp.design !== "pair") {
+      try { out.ref = await expRef(exp, q, home); } catch (e) { out.refErr = String(e.message || e); }
+    }
+    return out;
+  });
+  return res.v;
+}
+// Reference beacons: other transmitters heard by the same receiver in the same cycle. If you got
+// louder against them, it wasn't the band. (Difference in differences.)
+async function expRef(exp, q, home) {
+  const ref = exp.ref || { auto: true, calls: [] };
+  const calls = (ref.calls || []).map(cleanCall).filter(validCall).slice(0, 10);
+  const near = [];
+  if (ref.auto !== false && home && validGrid(home.grid)) near.push(`greatCircleDistance(tx_lon, tx_lat, ${+home.lon}, ${+home.lat}) < 200000`);
+  if (calls.length) near.push(`tx_sign IN (${calls.map((c) => `'${c}'`).join(",")})`);
+  if (!near.length) return { rows: [], days: 0 };
+  const wA = clipRecent(windows(exp, "A"), 7 * 86400), wB = clipRecent(windows(exp, "B"), 7 * 86400);
+  const cA = winCond(wA), cB = winCond(wB), c = q.c;
+  const meNs = `multiIf(${cA}, ${q.nsA}, ${q.nsB})`;
+  const r = await multi({
+    ref: `SELECT tuple(tx, band, cfg, toUInt32(count()) AS n, round(quantile(0.5)(d), 1), toUInt32(uniq(rx)), toUInt32(any(km))) FROM (SELECT band, rx_sign AS rx, cfg, nb.1 AS tx, me - nb.2 AS d, nb.3 AS km FROM (SELECT band, rx_sign, multiIf(${cA}, 'A', 'B') AS cfg, maxIf(${meNs}, tx_sign = '${c}') AS me, groupArrayIf((tx_sign, snr - power + 30, toUInt32(greatCircleDistance(tx_lon, tx_lat, ${+home.lon || 0}, ${+home.lat || 0}) / 1000)), tx_sign != '${c}') AS nbs FROM wspr.rx WHERE (${cA} OR ${cB})${q.bandCond} AND (tx_sign = '${c}' OR ${near.join(" OR ")}) GROUP BY time, band, rx_sign HAVING countIf(tx_sign = '${c}') > 0 AND length(nbs) > 0) ARRAY JOIN nbs AS nb) GROUP BY tx, band, cfg HAVING n >= 5 ORDER BY n DESC LIMIT 400`,
+  }, 60);
+  const named = new Set(calls);
+  const label = new Map(); let k = 0;
+  const rows = [];
+  for (const x of r.ref) {
+    const tx = String(x[0]).toUpperCase();
+    if (!/^[A-Z0-9/]{3,15}$/.test(tx)) continue;
+    if (!label.has(tx)) label.set(tx, named.has(tx) || !opts.anonymize() ? tx : "Reference " + String.fromCharCode(65 + (k++ % 26)));
+    rows.push([label.get(tx), +x[1], String(x[2]), +x[3], +x[4], +x[5], +x[6]]);
+  }
+  const days = (wA.concat(wB).reduce((s, [a, b]) => s + (b - a), 0)) / 86400;
+  return { rows, days };
 }
 
 // Quick check used by the setup screen: has this callsign been spotted lately?
 export async function probe(call) {
   const c = cleanCall(call);
+  if (DEMO.isDemo(c)) return { spots: 1, grid: DEMO.HOME.grid, last: now(), heard: 0 };
   const rows = await query(`SELECT toUInt32(count()), argMax(tx_loc, time), toUInt32(max(toUnixTimestamp(time))) FROM wspr.rx WHERE tx_sign = '${c}' AND time > now() - INTERVAL 7 DAY`, 25);
   const r = rows[0] || [0, "", 0];
   const rx = await query(`SELECT toUInt32(count()) FROM wspr.rx WHERE rx_sign = '${c}' AND time > now() - INTERVAL 7 DAY`, 25).catch(() => [[0]]);

@@ -2,11 +2,13 @@
 import { geoAzimuthalEquidistant, geoPath, geoCircle, geoGraticule10, geoContains, geoBounds } from "d3-geo";
 import { scaleLinear, scaleSqrt, scaleTime, scaleSequential } from "d3-scale";
 import { stack, area, arc, curveMonotoneX, stackOrderInsideOut } from "d3-shape";
-import { interpolateInferno } from "d3-scale-chromatic";
+import { interpolateInferno, interpolatePlasma } from "d3-scale-chromatic";
 import { globePanel } from "./globe.js";
-import { NS, BANDS, bandLabel, bandColor, MIN_BAND_SPOTS, countries, countryOf, el, sv, fmt, ago, hourLbl, panel, tzOffsetH, nowHour, tzOpt, dayStart } from "./util.js";
+import { NS, BANDS, bandLabel, bandColor, MIN_BAND_SPOTS, countries, countryOf, el, sv, fmt, ago, hourLbl, panel, tzOffsetH, nowHour, tzOpt, dayStart,
+  RANGE, rangeText, rangeShort, rangeWhen, rangeDays, eventMarks, airStatus, gridBox, grid4 } from "./util.js";
 import { getJSON } from "./source.js";
-import { deepSection } from "./deep.js";
+import { deepSection, loadPart } from "./deep.js";
+import { healthPanel } from "./health.js";
 import { initCompare } from "./compare.js";
 
 // ---------- data shaping ----------
@@ -38,16 +40,16 @@ function aggregateByCall(rep) {
 }
 
 // ---------- panels ----------
+// "Heard 6 min ago", not "On the air": a spot proves a receiver decoded the beacon then, not that it's sending now.
 function header(p, bandsInfo, now) {
-  const last = Math.max(0, ...bandsInfo.map((b) => b.last || 0));
-  const age = last ? now - last : Infinity;
-  const live = age < 2400 ? ["on", "On the air"] : age < 6 * 3600 ? ["warm", "Quiet lately"] : ["off", "Off the air"];
+  const st = airStatus(p, now);
+  const pill = el("div", { cls: "wd-live wd-live-" + st.state, title: st.why }, [el("i"), el("span", { text: st.label + (st.state === "on" && st.every ? " · usually " + st.every : "") })]);
   return el("div", { cls: "wd-head" }, [
     el("div", null, [
       el("div", { cls: "wd-call", text: p.call }),
-      el("div", { cls: "wd-sub", text: [p.title || "", "Grid " + (p.home?.grid || ""), "last 7 days"].filter(Boolean).join(" · ") }),
+      el("div", { cls: "wd-sub", text: [p.title || "", p.demo ? "Demo station, simulated data" : "", "Grid " + (p.home?.grid || ""), rangeText()].filter(Boolean).join(" · ") }),
     ]),
-    el("div", { cls: "wd-live wd-live-" + live[0] }, [el("i"), el("span", { text: live[1] + (last ? " · last spot " + ago(age) : "") })]),
+    pill,
   ]);
 }
 
@@ -57,9 +59,9 @@ function tiles(p, S, agg, nCountries) {
   const tile = (k, v, s) => el("div", { cls: "wd-tile" }, [el("div", { cls: "k", text: k }), el("div", { cls: "v", text: v }), s ? el("div", { cls: "s", text: s }) : null]);
   return el("div", { cls: "wd-tiles" }, [
     tile("Spots, 24 h", fmt(t.spots24)),
-    tile("Spots, 7 days", fmt(t.spots7)),
-    tile("Stations heard it", fmt(t.reporters), "unique receivers, 7 days"),
-    tile("Countries", fmt(nCountries), "reached this week"),
+    tile("Spots, " + rangeShort(), fmt(t.spots7)),
+    tile("Stations heard it", fmt(t.reporters), "unique receivers, " + rangeShort()),
+    tile("Countries", fmt(nCountries), "reached " + rangeWhen()),
     tile("Best DX", far ? fmt(far.km) + " km" : "–", far ? far.call + " · " + bandLabel(far.band) : ""),
     tile("Bands", fmt(S.bands.length), S.bands.map((b) => bandLabel(b.band)).join(" ")),
   ]);
@@ -72,7 +74,36 @@ function chips(S, active, onPick) {
       [el("i"), bandLabel(b.band) + " ", el("small", { text: fmt(b.s7) })]))));
 }
 
-function mapPanel(p, points, tipHost, zs) {
+// Stations grouped into geographic cells (smaller cells as you zoom in), for the density view.
+function clusterTip(list) {
+  if (list.length === 1) return list[0];
+  const bands = new Map();
+  let spots = 0, km = 0, best = -99, top = list[0];
+  for (const d of list) {
+    spots += d.n; km = Math.max(km, d.km); best = Math.max(best, d.best);
+    if (d.n > top.n) top = d;
+    const bs = d.bands ? [...d.bands] : [[d.band, d.n]];
+    for (const [b, n] of bs) bands.set(b, (bands.get(b) || 0) + n);
+  }
+  let band = top.band, bn = -1; for (const [b, n] of bands) if (n > bn) { bn = n; band = b; }
+  const most = list.slice().sort((a, b) => b.n - a.n).slice(0, 3).map((d) => d.call).join(", ");
+  return { title: list.length + " stations here", lon: top.lon, lat: top.lat, n: spots, band, cluster: list.length,
+    lines: [fmt(spots) + " spots · farthest " + fmt(km) + " km", "Best SNR " + fmt(best) + " dB", "Most spots: " + most + (list.length > 3 ? " and more" : "")],
+    foot: [...bands.entries()].sort((a, b) => b[1] - a[1]).map(([b, n]) => bandLabel(b) + " " + fmt(n)).join(", ") };
+}
+function makeClusters(points, deg) {
+  const m = new Map();
+  for (const d of points) {
+    const la = Math.floor(d.lat / deg), w = deg / Math.max(0.25, Math.cos(((la + 0.5) * deg) * Math.PI / 180)), lo = Math.floor((d.lon + 180) / w);
+    const key = la + "," + lo;
+    let c = m.get(key); if (!c) m.set(key, (c = { list: [], la: 0, lo: 0, w: 0 }));
+    c.list.push(d); c.la += d.lat * d.n; c.lo += d.lon * d.n; c.w += d.n;
+  }
+  return [...m.values()].map((c) => Object.assign(clusterTip(c.list), { lat: c.la / c.w, lon: c.lo / c.w, count: c.list.length })).sort((a, b) => a.count - b.count);
+}
+const clusterR = (count) => Math.min(24, 4.5 + 3 * Math.sqrt(count));
+
+function mapPanel(p, points, tipHost, zs, layer, cells) {
   const W = 900, H = 900, R = W / 2 - 8, cx = W / 2, cy = H / 2;
   const home = p.home;
   const proj = geoAzimuthalEquidistant().rotate([-home.lon, -home.lat]).clipAngle(179.9).translate([cx, cy]).scale(R / Math.PI);
@@ -114,13 +145,40 @@ function mapPanel(p, points, tipHost, zs) {
   const dots = sv("g", { filter: `url(#${id}g)` });
   const circles = [], dotList = [];
   const sorted = points.slice().sort((a, b) => a.n - b.n);
-  for (const d of sorted) {
-    const xy = proj([d.lon, d.lat]); if (!xy) continue;
-    lines.appendChild(sv("line", Object.assign({ x1: cx, y1: cy, x2: xy[0], y2: xy[1], stroke: bandColor(d.band), "stroke-opacity": op(d.n).toFixed(3), "stroke-width": .9 }, NS_)));
-    const c = sv("circle", { cx: xy[0], cy: xy[1], r: rad(d.n).toFixed(2), fill: bandColor(d.band), "fill-opacity": .9 });
-    dots.appendChild(c); circles.push([c, rad(d.n)]); dotList.push({ xy, r0: rad(d.n), d });
+  if (layer === "cons") {
+    // consistency: grid squares colored by how reliably they heard the beacon
+    const bins = new Map();
+    for (const c of cells || []) { let a = bins.get(c.color); if (!a) bins.set(c.color, (a = [])); a.push(c); }
+    const cg = sv("g", { class: "wd-cells" });
+    for (const [col, list] of bins) cg.appendChild(sv("path", Object.assign({ d: list.map((c) => path(c.geo)).join(""), fill: col, "fill-opacity": .9, stroke: "rgba(5,8,25,.35)", "stroke-width": .4 }, NS_)));
+    view.appendChild(cg);
+  } else if (layer !== "density") {
+    for (const d of sorted) {
+      const xy = proj([d.lon, d.lat]); if (!xy) continue;
+      lines.appendChild(sv("line", Object.assign({ x1: cx, y1: cy, x2: xy[0], y2: xy[1], stroke: bandColor(d.band), "stroke-opacity": op(d.n).toFixed(3), "stroke-width": .9 }, NS_)));
+      const c = sv("circle", { cx: xy[0], cy: xy[1], r: rad(d.n).toFixed(2), fill: bandColor(d.band), "fill-opacity": .9 });
+      dots.appendChild(c); circles.push([c, rad(d.n)]); dotList.push({ xy, r0: rad(d.n), d });
+    }
   }
   view.appendChild(lines); view.appendChild(dots);
+  const cellIndex = new Map((cells || []).map((c) => [c.g, c]));
+  const clus = sv("g", { class: "wd-clusters" });
+  let clusList = [], clusK = -1;
+  if (layer === "density") view.appendChild(clus);
+  const buildClusters = (k) => {
+    const px = viewPx() || 0.8;
+    clus.textContent = ""; clusList = [];
+    for (const c of makeClusters(points, 5 / k)) {
+      const xy = proj([c.lon, c.lat]); if (!xy) continue;
+      const r = clusterR(c.count) / (px * k);
+      const g = sv("g");
+      g.appendChild(sv("circle", { cx: xy[0], cy: xy[1], r: (r * 1.45).toFixed(3), fill: bandColor(c.band), "fill-opacity": .22 }));
+      g.appendChild(sv("circle", { cx: xy[0], cy: xy[1], r: r.toFixed(3), fill: bandColor(c.band), "fill-opacity": .92 }));
+      if (c.count > 1) g.appendChild(sv("text", { x: xy[0], y: xy[1], class: "wd-clus-n", "font-size": (11 / (px * k)).toFixed(3), "text-anchor": "middle", "dominant-baseline": "central", text: String(c.count) }));
+      clus.appendChild(g); clusList.push({ xy, r0: r, d: c, abs: true });
+    }
+    clusK = k;
+  };
   const ring = sv("circle", { class: "wd-sel", fill: "none", stroke: "#fff", "stroke-width": 2, "vector-effect": "non-scaling-stroke", r: 0 });
   ring.style.display = "none";
   view.appendChild(ring);
@@ -147,13 +205,14 @@ function mapPanel(p, points, tipHost, zs) {
         r.t.style.fontSize = (11 / k).toFixed(3) + "px"; r.t.setAttribute("y", (cy - r.r - 4 / k).toFixed(2)); r.t.setAttribute("x", (cx + 4 / k).toFixed(2));
       }
       hdot.setAttribute("r", (5 / f).toFixed(3)); pulse.setAttribute("r", (14 / k).toFixed(3));
-      if (sel) ring.setAttribute("r", (sel.r0 / f + 4 / k).toFixed(3));
+      if (sel && !sel.abs) ring.setAttribute("r", (sel.r0 / f + 4 / k).toFixed(3));
       hlab.style.fontSize = (13 / k).toFixed(3) + "px"; hlab.style.strokeWidth = (4 / k).toFixed(3) + "px";
       hlab.setAttribute("x", (cx + 10 / k).toFixed(2)); hlab.setAttribute("y", (cy + 18 / k).toFixed(2));
       svg.style.touchAction = k > 1.01 ? "none" : "pan-y";
       svg.classList.toggle("wd-zoomed", k > 1.01);
       lastK = k;
     }
+    if (layer === "density" && Math.abs(Math.log(zs.k / clusK)) > 0.18) buildClusters(zs.k);
   };
   const schedule = () => { if (!raf) raf = requestAnimationFrame(apply); };
   const toView = (ev) => { const b = svg.getBoundingClientRect(); return [(ev.clientX - b.left) * W / b.width, (ev.clientY - b.top) * H / b.height]; };
@@ -170,9 +229,15 @@ function mapPanel(p, points, tipHost, zs) {
   const pick = (px, py, lim) => {
     const k = zs.k, f = Math.pow(k, 0.75), s = viewPx() * k;
     const mx = (px - zs.x) / k, my = (py - zs.y) / k;
+    if (layer === "cons") {
+      if (Math.hypot(mx - cx, my - cy) > R) return null;
+      const ll = proj.invert([mx, my]); if (!ll) return null;
+      const c = cellIndex.get(grid4(ll[1], ll[0]));
+      return c ? { xy: [mx, my], r0: 0, d: c.tip, cell: true } : null;
+    }
     let best = null, bd = 1e9;
-    for (const it of dotList) {
-      const dd = Math.hypot(it.xy[0] - mx, it.xy[1] - my) * s, rr = (it.r0 / f) * s;
+    for (const it of layer === "density" ? clusList : dotList) {
+      const dd = Math.hypot(it.xy[0] - mx, it.xy[1] - my) * s, rr = it.abs ? it.r0 * s : (it.r0 / f) * s;
       if (dd <= Math.max(lim, rr + 4) && dd - rr < bd) { bd = dd - rr; best = it; }
     }
     return best;
@@ -181,8 +246,8 @@ function mapPanel(p, points, tipHost, zs) {
     sel = it || null;
     if (!sel) { ring.style.display = "none"; hideTip(tipHost); return; }
     const f = Math.pow(zs.k, 0.75);
-    ring.setAttribute("cx", sel.xy[0]); ring.setAttribute("cy", sel.xy[1]); ring.setAttribute("r", (sel.r0 / f + 4 / zs.k).toFixed(3));
-    ring.style.display = "";
+    ring.setAttribute("cx", sel.xy[0]); ring.setAttribute("cy", sel.xy[1]); ring.setAttribute("r", ((sel.abs ? sel.r0 : sel.r0 / f) + 4 / zs.k).toFixed(3));
+    ring.style.display = sel.cell ? "none" : "";
     showTip(tipHost, ev, sel.d);
   };
   zs.unselect = () => select(null);
@@ -276,21 +341,29 @@ function mapPanel(p, points, tipHost, zs) {
   svg.addEventListener("touchcancel", () => { tg = null; });
   svg.addEventListener("pointerup", end); svg.addEventListener("pointercancel", end);
   apply();
+  // cluster sizes depend on the drawn size, known once the map is on the page
+  if (layer === "density") requestAnimationFrame(() => { clusK = -1; buildClusters(zs.k); });
   return svg;
 }
-function showTip(host, ev, d) {
-  const bands = d.bands ? [...d.bands.entries()].sort((a, b) => b[1] - a[1]).map(([b, n]) => bandLabel(b) + " " + fmt(n)).join(", ") : bandLabel(d.band) + " " + fmt(d.n);
+export function showTip(host, ev, d) {
   host.tip.textContent = "";
-  host.tip.appendChild(el("b", { text: d.call }));
-  host.tip.appendChild(el("div", { text: fmt(d.km) + " km · " + fmt(d.n) + " spots" }));
-  host.tip.appendChild(el("div", { text: "Best SNR " + fmt(d.best) + " dB" }));
-  host.tip.appendChild(el("div", { cls: "wd-tip-b", text: bands }));
+  if (d.lines) {
+    host.tip.appendChild(el("b", { text: d.title }));
+    d.lines.forEach((t) => host.tip.appendChild(el("div", { text: t })));
+    if (d.foot) host.tip.appendChild(el("div", { cls: "wd-tip-b", text: d.foot }));
+  } else {
+    const bands = d.bands ? [...d.bands.entries()].sort((a, b) => b[1] - a[1]).map(([b, n]) => bandLabel(b) + " " + fmt(n)).join(", ") : bandLabel(d.band) + " " + fmt(d.n);
+    host.tip.appendChild(el("b", { text: d.call }));
+    host.tip.appendChild(el("div", { text: fmt(d.km) + " km · " + fmt(d.n) + " spots" }));
+    host.tip.appendChild(el("div", { text: "Best SNR " + fmt(d.best) + " dB" }));
+    host.tip.appendChild(el("div", { cls: "wd-tip-b", text: bands }));
+  }
   const box = host.wrap.getBoundingClientRect(), k = box.width ? (host.wrap.clientWidth || box.width) / box.width : 1;
   host.tip.style.left = Math.min(host.wrap.clientWidth - 190, (ev.clientX - box.left) * k + 12) + "px";
   host.tip.style.top = (ev.clientY - box.top) * k + 12 + "px";
   host.tip.style.opacity = 1;
 }
-function hideTip(host) { host.tip.style.opacity = 0; }
+export function hideTip(host) { host.tip.style.opacity = 0; }
 
 function heatPanel(S) {
   const offset = tzOffsetH();
@@ -310,7 +383,7 @@ function heatPanel(S) {
     row.forEach((n, h) => {
       const v = n / mx;
       const r = sv("rect", { x: L + h * cw + 1, y: T + i * ch + 1, width: cw - 2, height: ch - 2, rx: 3, fill: n ? col(0.12 + 0.88 * v) : "rgba(255,255,255,.04)" });
-      r.appendChild(sv("title", { text: `${bandLabel(b)}, ${hourLbl(h)}: ${fmt(n / 7, 0)} spots per day` }));
+      r.appendChild(sv("title", { text: `${bandLabel(b)}, ${hourLbl(h)}: ${fmt(n / Math.max(1, rangeDays()), 0)} spots per day` }));
       svg.appendChild(r);
     });
   });
@@ -347,18 +420,18 @@ function rosePanel(points, filterBand) {
   return svg;
 }
 
-function timelinePanel(S, kp, now) {
+function timelinePanel(S, kp, now, call) {
   const W = 480, H = 260, L = 40, R = 8, T = 10, KP = 30, B = 22, plotH = H - T - B - KP - 8;
   const bands = S.bands.map((b) => b.band);
   const byT = new Map();
   for (const [b, t, n] of S.timeline) { let r = byT.get(t); if (!r) byT.set(t, (r = { t })); r[b] = (r[b] || 0) + n; }
-  const t0 = Math.floor((now - 7 * 86400) / 3600) * 3600, t1 = Math.floor(now / 3600) * 3600;
+  const t0 = Math.floor((now - RANGE.h * 3600) / 3600) * 3600, t1 = Math.floor(now / 3600) * 3600;
   const rows = []; for (let t = t0; t <= t1; t += 3600) { const r = byT.get(t) || { t }; bands.forEach((b) => (r[b] = r[b] || 0)); rows.push(r); }
   const st = stack().keys(bands).order(stackOrderInsideOut)(rows);
   const mx = Math.max(1, ...rows.map((r) => bands.reduce((a, b) => a + r[b], 0)));
   const x = scaleTime().domain([new Date(t0 * 1000), new Date(t1 * 1000)]).range([L, W - R]);
   const y = scaleLinear().domain([0, mx]).nice().range([T + plotH, T]);
-  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Spots per hour over the last 7 days, with the Kp index" });
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Spots per hour over the " + rangeText() + ", with the Kp index" });
   y.ticks(3).forEach((v) => {
     svg.appendChild(sv("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "rgba(255,255,255,.07)" }));
     svg.appendChild(sv("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end", class: "wd-axis", text: fmt(v) }));
@@ -377,12 +450,22 @@ function timelinePanel(S, kp, now) {
     r.appendChild(sv("title", { text: "Kp " + fmt(k, 2) + " · " + new Date(t * 1000).toLocaleString(undefined, tzOpt({ weekday: "short", hour: "numeric" })) }));
     svg.appendChild(r);
   }
-  for (let d = 0; d <= 7; d++) {
-    const t = dayStart((t1 - d * 86400) * 1000);
-    const px = x(t); if (px < L || px > W - R) continue;
-    svg.appendChild(sv("line", { x1: px, x2: px, y1: T, y2: ky + KP, stroke: "rgba(255,255,255,.06)" }));
-    svg.appendChild(sv("text", { x: px + 3, y: H - 6, class: "wd-axis", text: t.toLocaleDateString(undefined, tzOpt({ weekday: "short" })) }));
+  if (RANGE.h <= 24) {
+    for (let t = Math.ceil(t0 / 10800) * 10800; t <= t1; t += 10800) {
+      const px = x(new Date(t * 1000));
+      svg.appendChild(sv("line", { x1: px, x2: px, y1: T, y2: ky + KP, stroke: "rgba(255,255,255,.06)" }));
+      svg.appendChild(sv("text", { x: px + 3, y: H - 6, class: "wd-axis", text: new Date(t * 1000).toLocaleTimeString(undefined, tzOpt({ hour: "numeric" })) }));
+    }
+  } else {
+    const days = Math.round(RANGE.h / 24), step = days > 14 ? 5 : days > 7 ? 2 : 1;
+    for (let d = 0; d <= days; d++) {
+      const t = dayStart((t1 - d * 86400) * 1000);
+      const px = x(t); if (px < L || px > W - R) continue;
+      svg.appendChild(sv("line", { x1: px, x2: px, y1: T, y2: ky + KP, stroke: "rgba(255,255,255,.06)" }));
+      if (d % step === 0 && px < W - R - 24) svg.appendChild(sv("text", { x: px + 3, y: H - 6, class: "wd-axis", text: t.toLocaleDateString(undefined, tzOpt(days > 7 ? { month: "short", day: "numeric" } : { weekday: "short" })) }));
+    }
   }
+  eventMarks(svg, call, x, t0, t1 + 3600, T, ky + KP);
   return svg;
 }
 
@@ -418,22 +501,48 @@ function topLists(agg) {
   ]);
 }
 
+export const timelineTitle = () => (RANGE.h === 24 ? "The last 24 hours" : "The last " + RANGE.h / 24 + " days");
+const consColor = (t) => interpolatePlasma(0.3 + 0.68 * Math.sqrt(Math.max(0, Math.min(1, t))));
+function gradientBar(interp, left, right, label) {
+  const stops = [0, .25, .5, .75, 1].map((t) => interp(t)).join(",");
+  return el("div", { cls: "wd-grad" }, [el("span", { text: left }), el("i", { style: "background:linear-gradient(90deg," + stops + ")" }), el("span", { text: right }), label ? el("em", { text: label }) : null]);
+}
+// Grid squares for the consistency view: the share of on-air hours in which each square heard the beacon.
+function consCells(cov, active) {
+  const b = active === "all" ? -99 : active;
+  const hrs = (cov.data.hrs || []).find((r) => r[0] === b);
+  const hours = hrs ? hrs[1] : 0;
+  if (!hours) return { cells: [], hours: 0 };
+  const cells = [];
+  for (const [bb, g, h, n, rx, med] of cov.data.g || []) {
+    if (bb !== b) continue;
+    const share = Math.min(1, h / hours);
+    cells.push({ g, share, geo: gridBox(g), color: consColor(Math.round(share * 12) / 12),
+      tip: { title: g, lines: ["Heard it in " + fmt(h) + " of " + fmt(hours) + " hours (" + Math.round(share * 100) + "%)", fmt(rx) + (rx === 1 ? " station · " : " stations · ") + fmt(n) + " spots", med != null ? "Median " + (med > 0 ? "+" : "") + fmt(med, 1) + " dB at 1 W" : ""].filter(Boolean) } });
+  }
+  return { cells: cells.sort((a, c) => a.share - c.share), hours };
+}
+
 // ---------- main ----------
 export function render(root, p) {
   const now = p.server_time || Math.floor(Date.now() / 1000);
   const S = shape(p);
   root.textContent = "";
   root.classList.add("wd-ready");
-  if (!S.rep.length) { root.appendChild(header(p, S.bands, now)); root.appendChild(el("p", { cls: "wd-note", text: "No spots in the last 7 days." })); return; }
+  if (!S.rep.length) { root.appendChild(header(p, S.bands, now)); root.appendChild(el("p", { cls: "wd-note", text: "No spots in the " + rangeText() + "." })); return; }
   const allAgg = aggregateByCall(S.rep);
   const cache = {};
   const nCountries = new Set(allAgg.map((a) => countryOf(a.lon, a.lat, cache)).filter(Boolean)).size;
+  root._p = p; root._countries = nCountries; // for the export menu
   root.appendChild(header(p, S.bands, now));
   root.appendChild(tiles(p, S, allAgg, nCountries));
   const body = el("div");
   root.appendChild(body);
   let active = "all";
-  const zs = { k: 1, x: 0, y: 0, mode: "globe" };
+  const zs = { k: 1, x: 0, y: 0, mode: root._mapMode || "globe", layer: root._layer || "paths" };
+  // Station health sits beside the map on a wide screen, so the first screenful has some analysis in it
+  const health = healthPanel({ root, p, now, S });
+  let cov = null, covErr = false;
   const draw = () => {
     body.textContent = "";
     const pts = active === "all" ? allAgg : S.rep.filter((r) => r.band === active);
@@ -445,22 +554,45 @@ export function render(root, p) {
     const hint = el("div", { cls: "wd-hint", text: "Hold Ctrl (\u2318 on a Mac) and scroll to zoom, or pinch" });
     let hintT = 0;
     tipHost.hint = () => { hint.classList.add("on"); clearTimeout(hintT); hintT = setTimeout(() => hint.classList.remove("on"), 1400); };
+    const layer = zs.layer;
+    let cells = null, layerFoot = null;
+    if (layer === "cons") {
+      if (!cov && !covErr) {
+        wrap.appendChild(el("div", { cls: "wd-maploading", text: "Loading coverage\u2026" }));
+        loadPart(root, root.getAttribute("data-more"), "cov").then((c) => { cov = c; }, () => { covErr = true; }).then(() => { if (zs.layer === "cons" && body.isConnected) draw(); });
+      }
+      const cc = cov ? consCells(cov, active) : null;
+      cells = cc ? cc.cells : [];
+      layerFoot = [gradientBar((t) => consColor(t), "now and then", "every hour", cc ? "share of the " + fmt(cc.hours) + " hours the beacon was heard anywhere" : ""),
+        covErr ? el("p", { cls: "wd-fine", text: "Coverage didn't load just now. It will try again on the next refresh." }) : null];
+    } else if (layer === "density") {
+      layerFoot = [el("p", { cls: "wd-fine", text: "Circles group stations that are close together; the number is how many and the color is their busiest band. Zoom in to split them up." })];
+    }
     if (zs.mode === "globe") {
-      wrap.appendChild(globePanel({ home: p.home, points: pts, bandColor, tipHost, zs, showTip, hideTip, landGeo: countries().land, bordersGeo: countries().borders, callLabel: p.call + " \u00b7 " + p.home.grid }));
-    } else wrap.appendChild(mapPanel(p, pts, tipHost, zs));
-    const seg = el("div", { cls: "wd-seg", role: "group", "aria-label": "Map style" }, [["globe", "Globe"], ["flat", "Flat"]].map(([v, t]) =>
-      el("button", { type: "button", cls: zs.mode === v ? "on" : "", "aria-pressed": zs.mode === v ? "true" : "false", text: t, on: { click: () => { if (zs.mode !== v) { zs.mode = v; draw(); } } } })));
+      wrap.appendChild(globePanel({ home: p.home, points: pts, bandColor, tipHost, zs, showTip, hideTip, landGeo: countries().land, bordersGeo: countries().borders, callLabel: p.call + " \u00b7 " + p.home.grid, layer, cells, clusters: makeClusters, clusterR, grid4 }));
+    } else wrap.appendChild(mapPanel(p, pts, tipHost, zs, layer, cells));
+    const segBtns = (label, opts2, cur, set) => el("div", { cls: "wd-seg", role: "group", "aria-label": label }, opts2.map(([v, t, tip]) =>
+      el("button", { type: "button", cls: cur === v ? "on" : "", "aria-pressed": cur === v ? "true" : "false", title: tip || t, text: t, on: { click: () => { if (cur !== v) { set(v); draw(); } } } })));
+    const seg = el("div", { cls: "wd-mapctl" }, [
+      segBtns("Map style", [["globe", "Globe"], ["flat", "Flat"]], zs.mode, (v) => { zs.mode = root._mapMode = v; }),
+      segBtns("What to show", [["paths", "Paths", "Every station and its path"], ["density", "Density", "Group crowded areas so they're easier to read"], ["cons", "Consistency", "Where the beacon is heard reliably"]], zs.layer, (v) => { zs.layer = root._layer = v; hideTip(tipHost); }),
+    ]);
     const btn = (t, label, fn) => el("button", { type: "button", text: t, "aria-label": label, title: label, on: { click: fn } });
     wrap.appendChild(el("div", { cls: "wd-zoom" }, [btn("+", "Zoom in", () => zs.zoomBy(2)), btn("\u2212", "Zoom out", () => zs.zoomBy(0.5)), btn("\u27f2", "Reset view", () => zs.reset())]));
     wrap.appendChild(tip); wrap.appendChild(hint);
-    const note = zs.mode === "globe"
-      ? "Every station that decoded the beacon this week, with the great-circle path from " + p.home.grid + ". Drag to spin the globe, pinch, double-tap or use + and \u2212 to zoom, and hover or tap a dot for details. The shaded side is night, and its edge is the greyline."
-      : "The same stations on a flat map centered on " + p.home.grid + ", so each line is the true beam heading and the rings show distance. Drag to move around once zoomed in, pinch, double-tap or use + and \u2212 to zoom, and hover or tap a dot for details.";
-    body.appendChild(panel("Who heard " + p.call, note, [seg, wrap], "wd-full"));
+    const how = zs.mode === "globe" ? " Drag to spin the globe, pinch, double-tap or use + and \u2212 to zoom." : " Drag to move around once zoomed in, pinch, double-tap or use + and \u2212 to zoom.";
+    const note = (layer === "cons"
+      ? "Each square is a 4-character grid square, colored by how many of the hours the beacon was heard that square heard it too. Bright squares hear you reliably; dim ones only now and then. Hover or tap a square for details."
+      : layer === "density"
+        ? "Stations " + rangeWhen() + ", grouped where they're crowded so busy areas don't hide each other. Hover or tap a circle to see who's in it."
+        : zs.mode === "globe"
+          ? "Every station that decoded the beacon " + rangeWhen() + ", with the great-circle path from " + p.home.grid + ". Hover or tap a dot for details. The shaded side is night, and its edge is the greyline."
+          : "The same stations on a flat map centered on " + p.home.grid + ", so each line is the true beam heading and the rings show distance. Hover or tap a dot for details.") + how;
+    body.appendChild(el("div", { cls: "wd-overview" }, [panel("Who heard " + p.call, note, [seg, wrap].concat(layerFoot || []), "wd-full wd-mappanel"), health]));
     const extra = {
-      heat: panel("When each band opens", "Spots per hour of day (your local time), scaled per band so you can see each band's best hours. The outlined column is now.", [heatPanel(S)]),
+      heat: panel("When each band opens", "Spots per hour of day (your local time) over the " + rangeText() + ", scaled per band so you can see each band's best hours. The outlined column is now.", [heatPanel(S)]),
       rose: panel("Where the signal lands", "Spots by compass direction from the transmitter.", [rosePanel(S.rep.filter((r) => active === "all" || r.band === active), active)]),
-      timeline: panel("The last 7 days", "Spots per hour by band. The bars underneath are the planetary Kp index: green is quiet, yellow through red means geomagnetic storming.", [timelinePanel(S, p.kp, now)]),
+      timeline: panel(timelineTitle(), "Spots per hour by band. The bars underneath are the planetary Kp index: green is quiet, yellow through red means geomagnetic storming. Flags mark changes from your station log.", [timelinePanel(S, p.kp, now, p.call)]),
       scatter: panel("Signal vs distance", "Best SNR each station reported, against how far away it is.", [scatterPanel(pts)]),
       top: panel("Top listeners", null, [topLists(aggF)], "wd-full"),
     };

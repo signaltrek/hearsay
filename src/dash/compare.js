@@ -1,6 +1,6 @@
 // Side-by-side comparison of two beacons: [w5kv_wspr_compare calls="W5KV,WW0WWV"]
 import { scaleLinear } from "d3-scale";
-import { bandLabel, bandColor, MIN_BAND_SPOTS, countryOf, el, sv, fmt, hourLbl, panel, REGIONS, regionName, localHour, kmFmt } from "./util.js";
+import { bandLabel, bandColor, MIN_BAND_SPOTS, countryOf, el, sv, fmt, hourLbl, panel, REGIONS, regionName, localHour, kmFmt, rangeText, rangeWhen } from "./util.js";
 import { loadPart } from "./deep.js";
 import { getJSON } from "./source.js";
 
@@ -45,7 +45,7 @@ function render(root, calls, mains, weeks) {
   root.appendChild(el("div", { cls: "wd-head" }, [
     el("div", null, [
       el("div", { cls: "wd-call wd-call-sm" }, [el("span", { style: "color:" + COL[0], text: calls[0] }), el("span", { cls: "wd-vs", text: " vs " }), el("span", { style: "color:" + COL[1], text: calls[1] })]),
-      el("div", { cls: "wd-sub", text: "Two beacons side by side, last 7 days" }),
+      el("div", { cls: "wd-sub", text: "Two beacons side by side, " + rangeText() }),
     ]),
   ]));
   // tiles
@@ -62,7 +62,7 @@ function render(root, calls, mains, weeks) {
     tile("Grid", (s) => s.grid), tile("Stations heard it", (s) => fmt(s.rx)), tile("Spots", (s) => fmt(s.s7)),
     tile("Countries", (s) => fmt(s.ctry)), tile("Farthest", (s) => kmFmt(s.far)),
   ]));
-  if (!common.length) { root.appendChild(el("p", { cls: "wd-note", text: "These two beacons don't share a band this week." })); return; }
+  if (!common.length) { root.appendChild(el("p", { cls: "wd-note", text: "These two beacons don't share a band " + rangeWhen() + "." })); return; }
 
   // reach by hour, with a band picker
   const reach = weeks.map((w) => {
@@ -139,7 +139,7 @@ function render(root, calls, mains, weeks) {
   }
 
   root.appendChild(el("div", { cls: "wd-grid" }, [
-    panel("Farthest reach by hour", "How far each beacon got at each hour of the day (your local time), last 7 days.", [chipsEl, chartHost, legend]),
+    panel("Farthest reach by hour", "How far each beacon got at each hour of the day (your local time), " + rangeText() + ".", [chipsEl, chartHost, legend]),
     panel("Signal per watt", "Median SNR scaled to 1 W, by band. The number on the right is " + calls[0] + " minus " + calls[1] + ". These are different receivers on different paths, so the same-cycle comparison below is the fairer test.", [pwSvg, legend.cloneNode(true)]),
   ]));
   root.appendChild(panel("Regions reached, last 24 hours", "Left half of each cell is " + calls[0] + ", right half is " + calls[1] + ".", [el("div", { cls: "wd-cg-wrap" }, [g]), det, el("p", { cls: "wd-fine", text: regs.map((r) => r[1] + " " + r[2]).join(" · ") })], "wd-full"));

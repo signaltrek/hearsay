@@ -6,11 +6,12 @@ import { interpolateInferno, interpolatePlasma, interpolateViridis } from "d3-sc
 import {
   bandLabel, bandColor, countries, el, sv, fmt, ago, hourLbl, panel, gridCenter,
   REGIONS, regionName, regionShort, countryNameOf, localHour, tzOffsetH, kmFmt, nowHour, tzOpt,
+  RANGE, rangeText, rangeWhen, eventMarks,
 } from "./util.js";
 import { getJSON } from "./source.js";
 
 // How long the browser keeps a part before asking the site again (the site has its own cache too).
-const CLIENT_TTL = { week: 1800, replay: 900, days: 21600, rec: 21600, first: 21600, nb: 21600, rx: 3600 };
+const CLIENT_TTL = { week: 1800, replay: 900, days: 21600, rec: 21600, first: 21600, nb: 21600, rx: 3600, health: 1800, cov: 1800 };
 
 // One cache for the whole page, so the dashboards and the comparison share requests.
 const CACHE = new Map();
@@ -26,7 +27,7 @@ export function loadPart(_root, base, part) {
 }
 
 // A panel whose body is built once its data has loaded, after it comes near the screen.
-function lazyPanel(ctx, title, note, parts, build, cls) {
+export function lazyPanel(ctx, title, note, parts, build, cls) {
   const body = el("div", { cls: "wd-lazy" }, [el("p", { cls: "wd-note wd-loading", text: "Loading…" })]);
   const sec = panel(title, note, [body], cls);
   let tries = 0;
@@ -52,7 +53,7 @@ function lazyPanel(ctx, title, note, parts, build, cls) {
   return sec;
 }
 
-function detailBar(text) {
+export function detailBar(text) {
   const node = el("div", { cls: "wd-detail", role: "status", "aria-live": "polite", text });
   return { node, set: (t) => { node.textContent = t; }, reset: () => { node.textContent = text; } };
 }
@@ -62,13 +63,14 @@ function hoverDetail(elm, det, text) {
   elm.addEventListener("click", () => det.set(text));
 }
 
+const cap = (t) => t[0].toUpperCase() + t.slice(1);
 const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
 const dB = (v) => (v == null || isNaN(v) ? "–" : (v > 0 ? "+" : "") + fmt(v, 1) + " dB");
 const dateLbl = (t) => new Date(t * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 const median = (a) => { const s = a.slice().sort((x, y) => x - y); const n = s.length; return n ? (n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2) : null; };
 const quant = (a, q) => { const s = a.slice().sort((x, y) => x - y); if (!s.length) return null; const i = (s.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i); return s[lo] + (s[hi] - s[lo]) * (i - lo); };
 
-function legendSwatches(items) {
+export function legendSwatches(items) {
   return el("div", { cls: "wd-swatches" }, items.map(([c, t]) => el("span", null, [el("i", { style: "background:" + c }), t])));
 }
 function gradientLegend(interp, left, right, label) {
@@ -115,7 +117,7 @@ export function deepSection(ctx) {
   ].concat(ctx.S.bands.map((b) => el("button", { cls: "wd-chip" + (ctx.active === b.band ? " on" : ""), type: "button", style: "--c:" + bandColor(b.band), on: { click: pick(b.band) } }, [el("i"), bandLabel(b.band)]))));
   wrap.appendChild(el("div", { cls: "wd-deep-head" }, [
     el("h2", { text: "Deeper analysis" }),
-    el("p", { cls: "wd-note", text: "More ways to read the same spots: when and where each band opens, how the path runs, how the station compares, and the long-term record. Pick a band to filter everything in this section (these are the same buttons as at the top of the dashboard). Times are in your local time." }),
+    el("p", { cls: "wd-note", text: "More ways to read the same spots: when and where each band opens, how the path runs, how the station compares, and the long-term record. Pick a band to filter everything in this section (these are the same buttons as at the top of the dashboard). Times are in your local time." + (globalThis.HEARSAY_TOURS ? " New to these charts? The ? button at the top has guided tours." : "") }),
     bandChips,
   ]));
   const grid = (...kids) => el("div", { cls: "wd-grid" }, kids.filter(Boolean));
@@ -127,14 +129,14 @@ export function deepSection(ctx) {
       grid(X.heat, X.timeline),
     ]],
     ["Propagation", () => [
-      grid(lazyPanel(C, "How far each band reaches, by hour", "Farthest station that heard each band at each hour of the day, over the last 7 days. The outlined column is now.", ["week"], (w) => reachPanel(w, C)), lazyPanel(C, "Where " + fb + " goes, by hour", "Spots per region by hour of day, last 7 days, scaled per region so each one's best hours stand out." + (ctx.active === "all" ? " Showing the busiest band; pick a band at the top of this section to change it." : ""), ["week"], (w) => wherePanel(w, C))),
-      grid(lazyPanel(C, "Daylight, darkness or greyline?", "For every spot, where the sun was at both ends of the path: all daylight, all darkness, mixed, or within 6° of the horizon at either end (the greyline). Last 7 days, " + sel + ".", ["week"], (w) => greyPanel(w, C)), lazyPanel(C, "Skip zone", "Spots by distance, split by whether the sun was up at the transmitter. Gaps close to home are the skip zone, where the signal passes overhead. Last 7 days, " + sel + ".", ["week"], (w) => skipPanel(w, C))),
-      grid(lazyPanel(C, "Distance by hour of day", "Every spot of the last 7 days placed by the hour it was heard and how far away. Brighter means more spots. " + sel[0].toUpperCase() + sel.slice(1) + ".", ["week"], (w) => hourDistPanel(w, C)), X.rose),
+      grid(lazyPanel(C, "How far each band reaches, by hour", "Farthest station that heard each band at each hour of the day, over the " + rangeText() + ". The outlined column is now.", ["week"], (w) => reachPanel(w, C)), lazyPanel(C, "Where " + fb + " goes, by hour", "Spots per region by hour of day, " + rangeText() + ", scaled per region so each one's best hours stand out." + (ctx.active === "all" ? " Showing the busiest band; pick a band at the top of this section to change it." : ""), ["week"], (w) => wherePanel(w, C))),
+      grid(lazyPanel(C, "Daylight, darkness or greyline?", "For every spot, where the sun was at both ends of the path: all daylight, all darkness, mixed, or within 6° of the horizon at either end (the greyline). " + cap(rangeText()) + ", " + sel + ".", ["week"], (w) => greyPanel(w, C)), lazyPanel(C, "Skip zone", "Spots by distance, split by whether the sun was up at the transmitter. Gaps close to home are the skip zone, where the signal passes overhead. " + cap(rangeText()) + ", " + sel + ".", ["week"], (w) => skipPanel(w, C))),
+      grid(lazyPanel(C, "Distance by hour of day", "Every spot of the " + rangeText() + " placed by the hour it was heard and how far away. Brighter means more spots. " + sel[0].toUpperCase() + sel.slice(1) + ".", ["week"], (w) => hourDistPanel(w, C)), X.rose),
     ]],
     ["Station", () => [
       grid(lazyPanel(C, "Signal per watt", "Reported SNR adjusted to what it would be at 1 W, so different power levels compare fairly. Dot is the median, the line runs to the strongest 10% of reports.", ["week"], (w) => perWattPanel(w, C)), X.scatter),
       lazyPanel(C, "Compared with nearby stations", "Other WSPR beacons within about 160 km. Each time the same receiver heard " + C.call + " and a neighbor in the same 2-minute cycle, the two SNRs (scaled to 1 W) are compared. Last 3 days. Other operators aren't named.", ["nb"], (n) => neighborPanel(n, C), "wd-full"),
-      lazyPanel(C, "Frequency and drift", "Median reported frequency each hour, in Hz from that band's 7-day median, and how often receivers reported drift. Some beacons pick a new spot in the 200 Hz WSPR window for every transmission and others stay put, so spread alone isn't a fault. Drift is the real health check: it should almost always be zero.", ["week"], (w) => stabilityPanel(w, C), "wd-full"),
+      lazyPanel(C, "Frequency and drift", "Median reported frequency each hour, in Hz from that band's median over the " + rangeText() + ", and how often receivers reported drift. Some beacons pick a new spot in the 200 Hz WSPR window for every transmission and others stay put, so spread alone isn't a fault. Drift is the real health check: it should almost always be zero. Flags mark changes from your station log.", ["week"], (w) => stabilityPanel(w, C), "wd-full"),
       X.top,
     ]],
     ["Long term", () => [
@@ -169,7 +171,7 @@ function nowPanel(w, C) {
   const valid = (r) => r[6] >= 3 || r[8] >= 2;
   const m = new Map(rows.filter(valid).map((r) => [r[0] + "|" + r[1], r]));
   const regs = REGIONS.filter(([k]) => rows.some((r) => r[1] === k && valid(r)));
-  if (!regs.length) return el("p", { cls: "wd-note", text: "No spots in the last 7 days." });
+  if (!regs.length) return el("p", { cls: "wd-note", text: "No spots in the " + rangeText() + "." });
   const det = detailBar("Hover or tap a cell for details.");
   const lvl = (age) => (age < 3600 ? ["#51cf66", "open"] : age < 3 * 3600 ? ["#94d82d", "recent"] : age < 86400 ? ["#e0a800", "today"] : ["rgba(120,140,220,.28)", "week"]);
   const open = rows.filter((r) => valid(r) && now - r[2] < 3600).sort((a, b) => b[3] - a[3]);
@@ -182,14 +184,14 @@ function nowPanel(w, C) {
     highlightRow: (b) => b === C.active,
     cell: (b, reg) => {
       const r = m.get(b + "|" + reg[0]);
-      if (!r) return { cls: "empty", onPick: () => det.set(bandLabel(b) + " to " + reg[2] + ": not heard this week.") };
+      if (!r) return { cls: "empty", onPick: () => det.set(bandLabel(b) + " to " + reg[2] + ": not heard " + rangeWhen() + ".") };
       const age = now - r[2], [color] = lvl(age);
-      const t = bandLabel(b) + " to " + reg[2] + ": last heard " + ago(age) + " · " + fmt(r[7]) + " stations in 24 h (" + fmt(r[8]) + " this week) · farthest " + kmFmt(r[9] || r[10]) + (r[11] != null ? " · median " + dB(r[11]) + " at 1 W" : "");
+      const t = bandLabel(b) + " to " + reg[2] + ": last heard " + ago(age) + " · " + fmt(r[7]) + " stations in 24 h (" + fmt(r[8]) + " " + rangeWhen() + ") · farthest " + kmFmt(r[9] || r[10]) + (r[11] != null ? " · median " + dB(r[11]) + " at 1 W" : "");
       return { color, text: r[7] ? fmt(r[7]) : "", cls: age < 3600 ? "hot" : "", onPick: () => det.set(t) };
     },
   });
   return [el("p", { cls: "wd-lead", text: openTxt }), grid, det.node,
-    legendSwatches([["#51cf66", "last hour"], ["#94d82d", "last 3 hours"], ["#e0a800", "last 24 hours"], ["rgba(120,140,220,.28)", "earlier this week"]]),
+    legendSwatches([["#51cf66", "last hour"], ["#94d82d", "last 3 hours"], ["#e0a800", "last 24 hours"], ["rgba(120,140,220,.28)", RANGE.h === 168 ? "earlier this week" : "earlier"]]),
     el("p", { cls: "wd-fine", text: regs.map((r) => r[1] + " " + r[2]).join(" · ") })];
 }
 
@@ -215,7 +217,7 @@ function reachPanel(w, C) {
     cell: (b, h) => {
       const v = best.get(b + "|" + h);
       if (!v || !v.km) return { cls: "empty", onPick: () => det.set(bandLabel(b) + " around " + hourLbl(h) + ": no spots") };
-      return { color: color(v.km), onPick: () => det.set(bandLabel(b) + " around " + hourLbl(h) + ": farthest " + kmFmt(v.km) + (v.reg ? " (" + regionName(v.reg) + ")" : "") + " · " + fmt(v.n) + " spots this week") };
+      return { color: color(v.km), onPick: () => det.set(bandLabel(b) + " around " + hourLbl(h) + ": farthest " + kmFmt(v.km) + (v.reg ? " (" + regionName(v.reg) + ")" : "") + " · " + fmt(v.n) + " spots " + rangeWhen()) };
     },
   });
   return [grid, det.node, gradientLegend((t) => color(t * 18000), "0", "18,000 km", "farthest distance")];
@@ -230,7 +232,7 @@ function wherePanel(w, C) {
     const c = a[localHour(h)]; c.n += n; c.rx += rx; c.km = Math.max(c.km, km);
   }
   const regs = REGIONS.filter(([k]) => per.has(k) && per.get(k).reduce((s, c) => s + c.n, 0) >= 3);
-  if (!regs.length) return el("p", { cls: "wd-note", text: "Not enough spots on " + bandLabel(C.focus) + " this week." });
+  if (!regs.length) return el("p", { cls: "wd-note", text: "Not enough spots on " + bandLabel(C.focus) + " " + rangeWhen() + "." });
   const det = detailBar("Hover or tap a cell for details.");
   const grid = cellGrid({
     rows: regs, cols: hourCols(), nowCol: nowLocalHour(),
@@ -238,7 +240,7 @@ function wherePanel(w, C) {
     cell: (reg, h) => {
       const a = per.get(reg[0]), mx = Math.max(1, ...a.map((c) => c.n)), c = a[h];
       if (!c.n) return { cls: "empty", onPick: () => det.set(reg[2] + " around " + hourLbl(h) + ": no spots") };
-      return { color: interpolateInferno(0.18 + 0.8 * Math.sqrt(c.n / mx)), onPick: () => det.set(reg[2] + " around " + hourLbl(h) + ": " + fmt(c.n) + " spots this week, farthest " + kmFmt(c.km)) };
+      return { color: interpolateInferno(0.18 + 0.8 * Math.sqrt(c.n / mx)), onPick: () => det.set(reg[2] + " around " + hourLbl(h) + ": " + fmt(c.n) + " spots " + rangeWhen() + ", farthest " + kmFmt(c.km)) };
     },
   });
   return [grid, det.node, gradientLegend((t) => interpolateInferno(0.18 + 0.8 * t), "fewer", "more", "spots, per region")];
@@ -504,7 +506,7 @@ function stabilityPanel(w, C) {
   for (const r of w.data.fq || []) if (C.bandOK(r[0]) && r[2] >= 3) { let a = per.get(r[0]); if (!a) per.set(r[0], (a = [])); a.push(r); }
   const bands = C.bands.filter((b) => per.has(b));
   if (!bands.length) return el("p", { cls: "wd-note", text: "Not enough spots yet." });
-  const now = C.now, t0 = now - 7 * 86400;
+  const now = C.now, t0 = now - RANGE.h * 3600;
   const out = [];
   for (const b of bands) {
     const a = per.get(b).sort((x, y) => x[1] - y[1]);
@@ -515,9 +517,10 @@ function stabilityPanel(w, C) {
     const spots = a.reduce((s, r) => s + r[2], 0), drift = a.reduce((s, r) => s + r[5], 0);
     const W = C.W || 480, H = 54, L = 4, R = 4;
     const x = scaleLinear().domain([t0, now]).range([L, W - R]), y = scaleLinear().domain([-lim, lim]).range([H - 4, 4]).clamp(true);
-    const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "wd-stab", role: "img", "aria-label": bandLabel(b) + " frequency over 7 days" });
+    const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "wd-stab", role: "img", "aria-label": bandLabel(b) + " frequency over the " + rangeText() });
     svg.appendChild(sv("line", { x1: L, x2: W - R, y1: y(0), y2: y(0), stroke: "rgba(255,255,255,.15)" }));
-    for (let d = 1; d < 7; d++) svg.appendChild(sv("line", { x1: x(now - d * 86400), x2: x(now - d * 86400), y1: 2, y2: H - 2, stroke: "rgba(255,255,255,.05)" }));
+    for (let d = 1; d < RANGE.h / 24; d++) svg.appendChild(sv("line", { x1: x(now - d * 86400), x2: x(now - d * 86400), y1: 2, y2: H - 2, stroke: "rgba(255,255,255,.05)" }));
+    eventMarks(svg, C.call, (dt) => x(dt.getTime() / 1000), t0, now, 2, H - 2);
     for (const [t, o, n] of off) svg.appendChild(sv("circle", { cx: x(t), cy: y(o), r: Math.min(3, 1 + Math.sqrt(n) / 6), fill: bandColor(b), opacity: .75 }));
     out.push(el("div", { cls: "wd-stab-row" }, [
       el("div", { cls: "wd-stab-h" }, [el("b", { style: "color:" + bandColor(b), text: bandLabel(b) }),
@@ -634,6 +637,7 @@ function yearPanel(d, C) {
     dp += (pen ? "L" : "M") + x(new Date((t + 43200) * 1000)).toFixed(1) + "," + yf(s.sfi).toFixed(1); pen = true;
   }
   if (dp) ch.appendChild(sv("path", { d: dp, fill: "none", stroke: "#ffa94d", "stroke-width": 1.8 }));
+  const nEv = eventMarks(ch, C.call, x, start, end + 86400, T2, H2 - B2, det);
   for (let m = new Date(start * 1000); m <= new Date(end * 1000); m = new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 1, 1))) {
     const px = x(m); if (px < L2 + 30) continue;
     ch.appendChild(sv("text", { x: px + 2, y: H2 - 6, class: "wd-axis", text: m.toLocaleDateString(undefined, { month: "short", timeZone: "UTC" }) }));
@@ -644,7 +648,7 @@ function yearPanel(d, C) {
   const stats = "On the air " + fmt(vals.length) + " of the last 365 days. Busiest day: " + new Date(bestDay[0] * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }) + " (" + fmt(bestDay[1].rx) + " stations). Farthest in a day: " + kmFmt(farDay[1].km) + " on " + new Date(farDay[0] * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }) + ".";
   return [el("p", { cls: "wd-lead", text: stats }), el("div", { cls: "wd-calwrap" }, [svg]), det.node,
     gradientLegend((t) => color(t * mx), "fewer", fmt(mx), "stations per day"), ch,
-    legendSwatches([[C.active === "all" ? "#7c8cff" : bandColor(C.active), "stations per day"], ["#ffa94d", "solar flux (daily, with monthly averages behind it)"]]),
+    legendSwatches([[C.active === "all" ? "#7c8cff" : bandColor(C.active), "stations per day"], ["#ffa94d", "solar flux (daily, with monthly averages behind it)"]].concat(nEv ? [["#63e6be", "flags: changes from your station log"]] : [])),
     el("p", { cls: "wd-fine", text: "Daily solar flux builds up as the site collects it (NOAA publishes the last 30 days); the faint steps are NOAA's monthly averages." })];
 }
 

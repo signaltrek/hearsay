@@ -15,8 +15,34 @@ function subsolar(date) {
   return [lon, decl];
 }
 
+// Keep every step-th point of each ring or line (first and last always), for a lighter map while moving.
+function thinCoords(r, step) {
+  if (r.length <= 8) return r;
+  const o = r.filter((_, i) => i % step === 0);
+  const last = r[r.length - 1];
+  if (o[o.length - 1] !== last) o.push(last);
+  return o;
+}
+function thin(g, step) {
+  if (!g) return g;
+  const t = g.type;
+  if (t === "FeatureCollection") return { type: t, features: g.features.map((f) => thin(f, step)) };
+  if (t === "Feature") return Object.assign({}, g, { geometry: thin(g.geometry, step) });
+  if (t === "GeometryCollection") return { type: t, geometries: g.geometries.map((x) => thin(x, step)) };
+  if (t === "LineString") return { type: t, coordinates: thinCoords(g.coordinates, step) };
+  if (t === "Polygon" || t === "MultiLineString") return { type: t, coordinates: g.coordinates.map((r) => thinCoords(r, step)) };
+  if (t === "MultiPolygon") return { type: t, coordinates: g.coordinates.map((p) => p.map((r) => thinCoords(r, step))) };
+  return g;
+}
+
 export function globePanel(opts) {
   const { home, points, bandColor, tipHost, zs, showTip, hideTip, landGeo, bordersGeo, callLabel } = opts;
+  const layer = opts.layer || "paths";
+  // consistency view: grid squares, drawn a color at a time
+  const cellBins = new Map(), cellIndex = new Map();
+  for (const c of opts.cells || []) { let a = cellBins.get(c.color); if (!a) cellBins.set(c.color, (a = [])); a.push(c.geo); cellIndex.set(c.g, c); }
+  // density view: clusters depend only on the zoom, so they don't jump around while the globe turns
+  let clusters = null, clusterK = 0;
   const canvas = document.createElement("canvas");
   canvas.className = "wd-globe";
   canvas.setAttribute("role", "img");
@@ -26,6 +52,11 @@ export function globePanel(opts) {
   const path = geoPath(proj, ctx);
   const projFast = geoOrthographic().clipAngle(90).precision(2.5);
   const pathFast = geoPath(projFast, ctx);
+  // for slower computers while the globe moves: no curve resampling, and coastlines with fewer points
+  const projLite = geoOrthographic().clipAngle(90).precision(0);
+  const pathLite = geoPath(projLite, ctx);
+  const liteCache = {};
+  const lite = (name, geo, step) => liteCache[name + step] || (liteCache[name + step] = thin(geo, step));
   let night = null, nightAt = 0;
   const grat = geoGraticule().step([20, 20]).precision(4)();
   const maxN = Math.max(1, ...points.map((d) => d.n));
@@ -53,6 +84,37 @@ export function globePanel(opts) {
   const io = "IntersectionObserver" in window ? new IntersectionObserver((e) => { visible = e[0].isIntersecting; }, { threshold: 0.05 }) : null;
   if (io) io.observe(canvas);
 
+  // ---- adapt to slower computers ----
+  // The globe redraws everything each frame while it spins. If frames run late, step down: first draw
+  // fewer frames a second (the spin speed stays the same), then simpler coastlines and a lower resolution while it moves.
+  // When it stops it's drawn at full sharpness again. The level is remembered per browser.
+  const LEVELS = [{ fps: 60, res: 1, thin: 0 }, { fps: 30, res: 1, thin: 0 }, { fps: 30, res: 1, thin: 2 }, { fps: 24, res: 0.75, thin: 3 }];
+  let level = 0;
+  try { level = Math.min(LEVELS.length - 1, Math.max(0, +localStorage.getItem("hs-globe-q") || 0)); } catch (e) {}
+  const perf = { since: 0, raf: 0, drawn: 0, cost: 0, bad: 0, good: 0 };
+  let moving = false, lastDraw = 0;
+  function judge(t) {
+    // look at two-second windows of steady spinning
+    if (!perf.since) { perf.since = t; perf.raf = perf.drawn = perf.cost = 0; return; }
+    const el = t - perf.since;
+    if (el < 2000) return;
+    const want = LEVELS[level].fps;
+    const fps = perf.drawn / el * 1000, avg = perf.drawn ? perf.cost / perf.drawn : 0;
+    const slow = fps < want * 0.85 || avg > 1000 / LEVELS[level].fps * 0.6;
+    const easy = level > 0 && fps >= want * 0.95 && avg < 1000 / LEVELS[level - 1].fps * 0.25;
+    perf.bad = slow ? perf.bad + 1 : 0;
+    perf.good = easy ? perf.good + 1 : 0;
+    let nl = level;
+    if (perf.bad >= 2 && level < LEVELS.length - 1) nl = level + 1;
+    else if (perf.good >= 6) nl = level - 1;
+    if (nl !== level) {
+      level = nl; perf.bad = perf.good = 0; dirty = true;
+      try { localStorage.setItem("hs-globe-q", String(level)); } catch (e) {}
+    }
+    canvas.dataset.q = level;
+    perf.since = t; perf.raf = perf.drawn = perf.cost = 0;
+  }
+
   let zoomK = 1, zoomAt = -1e9;
   function resize() {
     const w = canvas.clientWidth || 600;
@@ -61,7 +123,8 @@ export function globePanel(opts) {
     // (Read from the zoom settings themselves: Safari's getBoundingClientRect ignores zoom.)
     const t = performance.now();
     if (t - zoomAt > 1000) { zoomAt = t; zoomK = 1; for (let e = canvas; e; e = e.parentElement) zoomK *= parseFloat(getComputedStyle(e).zoom) || 1; }
-    const r = Math.round(Math.min(Math.min(2, window.devicePixelRatio || 1) * Math.max(1, zoomK), 2600 / w) * 100) / 100;
+    const res = moving ? LEVELS[level].res : 1;
+    const r = Math.round(Math.min(Math.min(2, window.devicePixelRatio || 1) * Math.max(1, zoomK) * res, 2600 / w) * 100) / 100;
     if (w !== size || r !== dpr) {
       size = w; dpr = r;
       canvas.width = Math.round(w * r); canvas.height = Math.round(w * r);
@@ -74,6 +137,9 @@ export function globePanel(opts) {
     const S = size, R = S * 0.45 * zs.gk;
     proj.translate([S / 2, S / 2]).scale(R).rotate([zs.rot[0], zs.rot[1], 0]);
     projFast.translate([S / 2, S / 2]).scale(R).rotate([zs.rot[0], zs.rot[1], 0]);
+    projLite.translate([S / 2, S / 2]).scale(R).rotate([zs.rot[0], zs.rot[1], 0]);
+    const th = moving ? LEVELS[level].thin : 0;
+    const pMap = th ? pathLite : pathFast;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, S, S);
     const cx = S / 2, cy = S / 2;
@@ -87,8 +153,8 @@ export function globePanel(opts) {
     ctx.save();
     ctx.beginPath(); path({ type: "Sphere" }); ctx.fillStyle = sea; ctx.fill(); ctx.clip();
     ctx.beginPath(); pathFast(grat); ctx.strokeStyle = "rgba(140,170,255,.08)"; ctx.lineWidth = 0.6; ctx.stroke();
-    ctx.beginPath(); pathFast(landGeo); ctx.fillStyle = "#2e4290"; ctx.fill();
-    ctx.beginPath(); pathFast(bordersGeo); ctx.strokeStyle = "rgba(180,200,255,.3)"; ctx.lineWidth = 0.5; ctx.stroke();
+    ctx.beginPath(); pMap(th ? lite("land", landGeo, th) : landGeo); ctx.fillStyle = "#2e4290"; ctx.fill();
+    ctx.beginPath(); pMap(th ? lite("borders", bordersGeo, th) : bordersGeo); ctx.strokeStyle = "rgba(180,200,255,.3)"; ctx.lineWidth = 0.5; ctx.stroke();
     // night side and greyline
     if (!night || Date.now() - nightAt > 60000) {
       const [sl, sd] = subsolar(new Date()), anti = [sl + 180, -sd];
@@ -96,6 +162,28 @@ export function globePanel(opts) {
     }
     ctx.beginPath(); pathFast(night[0]); ctx.fillStyle = "rgba(2,4,14,.34)"; ctx.fill();
     ctx.beginPath(); pathFast(night[1]); ctx.fillStyle = "rgba(2,4,14,.22)"; ctx.fill();
+    const center = [-zs.rot[0], -zs.rot[1]];
+    const f = Math.pow(zs.gk, 0.2) * Math.max(0.5, S / 760);
+    screen = [];
+    if (layer === "cons") {
+      ctx.globalAlpha = 0.9; ctx.strokeStyle = "rgba(5,8,25,.35)"; ctx.lineWidth = 0.4;
+      for (const [col, list] of cellBins) { ctx.beginPath(); for (const g of list) pathFast(g); ctx.fillStyle = col; ctx.fill(); if (zs.gk > 2.5) ctx.stroke(); }
+      ctx.globalAlpha = 1;
+    } else if (layer === "density") {
+      if (!clusters || Math.abs(Math.log(zs.gk / clusterK)) > 0.18) { clusters = opts.clusters(points, 5 / zs.gk); clusterK = zs.gk; }
+      const g = Math.max(0.7, S / 760);
+      ctx.font = "700 " + (11 * g).toFixed(1) + "px system-ui,sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      for (const c of clusters) {
+        if (geoDistance([c.lon, c.lat], center) > Math.PI / 2 - 0.01) continue;
+        const xy = proj([c.lon, c.lat]); if (!xy) continue;
+        const r = opts.clusterR(c.count) * g, col = bandColor(c.band);
+        ctx.globalAlpha = 0.22; ctx.fillStyle = col; ctx.beginPath(); ctx.arc(xy[0], xy[1], r * 1.45, 0, 2 * Math.PI); ctx.fill();
+        ctx.globalAlpha = 0.92; ctx.beginPath(); ctx.arc(xy[0], xy[1], r, 0, 2 * Math.PI); ctx.fill();
+        if (c.count > 1) { ctx.globalAlpha = 1; ctx.fillStyle = "#0a0f22"; ctx.fillText(String(c.count), xy[0], xy[1] + 0.5); }
+        screen.push([xy[0], xy[1], r, c]);
+      }
+      ctx.textAlign = "start"; ctx.textBaseline = "alphabetic"; ctx.globalAlpha = 1;
+    } else {
     // paths
     ctx.lineWidth = 0.8;
     for (const g of arcGroups) {
@@ -104,9 +192,6 @@ export function globePanel(opts) {
     }
     ctx.globalAlpha = 1;
     // dots
-    const center = [-zs.rot[0], -zs.rot[1]];
-    const f = Math.pow(zs.gk, 0.2) * Math.max(0.5, S / 760);
-    screen = [];
     for (const d of sorted) {
       if (geoDistance([d.lon, d.lat], center) > Math.PI / 2 - 0.01) continue;
       const xy = proj([d.lon, d.lat]); if (!xy) continue;
@@ -116,11 +201,13 @@ export function globePanel(opts) {
       ctx.globalAlpha = 0.95; ctx.beginPath(); ctx.arc(xy[0], xy[1], r, 0, 2 * Math.PI); ctx.fill();
       screen.push([xy[0], xy[1], r, d]);
     }
+    }
     ctx.globalAlpha = 1;
-    if (hover) {
+    if (hover && !hover.cell) {
       const xy = proj([hover.lon, hover.lat]);
       if (xy && geoDistance([hover.lon, hover.lat], center) < Math.PI / 2) {
-        ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(xy[0], xy[1], rad(hover.n) * f + 3, 0, 2 * Math.PI); ctx.stroke();
+        const hr = hover.count ? opts.clusterR(hover.count) * Math.max(0.7, S / 760) : rad(hover.n) * f;
+        ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(xy[0], xy[1], hr + 3, 0, 2 * Math.PI); ctx.stroke();
       }
     }
     // home
@@ -146,7 +233,18 @@ export function globePanel(opts) {
     const dt = lastT ? Math.min(100, t - lastT) : 16; lastT = t;
     const spinning = !reduced && visible && !document.hidden && !drag && !tg && !inside && !pinned && t - idleSince > 4000;
     if (spinning) { zs.rot[0] += dt * 0.004; dirty = true; }
-    if (visible && !document.hidden && (dirty || spinning)) render();
+    // lower resolution only while it moves; settle back to full sharpness when it stops
+    const mv = spinning || !!(drag && moved) || !!(tg && tg.mode === "spin");
+    if (mv !== moving) { moving = mv; dirty = true; }
+    if (!spinning) perf.since = 0;
+    else perf.raf++;
+    if (!(visible && !document.hidden && dirty)) return;
+    // on a slow computer draw fewer frames while spinning (rotation still follows the clock)
+    if (spinning && t - lastDraw < 1000 / LEVELS[level].fps - 4) return;
+    const t0 = performance.now();
+    render();
+    lastDraw = t;
+    if (spinning) { perf.drawn++; perf.cost += performance.now() - t0; judge(t); }
   }
 
   // k undoes any CSS zoom on a parent (Hearsay's text size setting)
@@ -158,6 +256,12 @@ export function globePanel(opts) {
 
   // nearest visible dot within lim px (dots are small, so be generous)
   function pick(x, y, lim) {
+    if (layer === "cons") {
+      const ll = proj.invert([x, y]);
+      if (!ll || geoDistance(ll, [-zs.rot[0], -zs.rot[1]]) > Math.PI / 2 - 0.01) return null;
+      const c = cellIndex.get(opts.grid4 ? opts.grid4(ll[1], ll[0]) : "");
+      return c ? Object.assign({ cell: true }, c.tip) : null;
+    }
     let best = null, bd = 1e9;
     for (const [sx, sy, r, d] of screen) {
       const dd = Math.hypot(sx - x, sy - y);

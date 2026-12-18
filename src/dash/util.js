@@ -125,6 +125,76 @@ export function countryNameOf(lon, lat, cache) {
   return (cache[key] = hit);
 }
 
+// ---------- time range (Hearsay's range selector; the plugin stays at 7 days) ----------
+export const RANGES = [[24, "24 h"], [72, "3 days"], [168, "7 days"], [336, "14 days"], [720, "30 days"]];
+export const RANGE = { h: 168 };
+export const rangeDays = () => RANGE.h / 24;
+// "last 7 days", "last 24 hours", ...
+export const rangeText = () => (RANGE.h === 24 ? "last 24 hours" : "last " + RANGE.h / 24 + " days");
+export const rangeShort = () => (RANGE.h === 24 ? "24 h" : RANGE.h / 24 + " days");
+// "this week" reads naturally for 7 days; otherwise "in the last 3 days"
+export const rangeWhen = () => (RANGE.h === 168 ? "this week" : RANGE.h === 24 ? "today" : "in the last " + RANGE.h / 24 + " days");
+
+// ---------- hooks the host app can fill in ----------
+// events(call) -> [{ t (unix s), text, kind }] station changes to mark on the time charts
+export const HOOKS = { events: () => [] };
+const EVC = { antenna: "#ffd43b", feedline: "#ffa94d", transmitter: "#ff8787", power: "#da77f2", experiment: "#63e6be", other: "#adb5bd" };
+export const eventColor = (k) => EVC[k] || EVC.other;
+// Draw event markers (dashed line and a small flag) on a time chart. x maps a Date to px.
+export function eventMarks(svg, call, x, t0, t1, top, bottom, det, flag = true) {
+  const list = (HOOKS.events(call) || []).filter((e) => e.t >= t0 && e.t <= t1);
+  for (const e of list) {
+    const px = x(new Date(e.t * 1000));
+    const c = eventColor(e.kind);
+    const g = sv("g", { class: "wd-evt" });
+    g.appendChild(sv("line", { x1: px, x2: px, y1: top, y2: bottom, stroke: c, "stroke-width": 1.4, "stroke-dasharray": "3 3", opacity: 0.9, "vector-effect": "non-scaling-stroke" }));
+    if (flag) g.appendChild(sv("path", { d: `M${px},${top}h8l-2.5,3.5l2.5,3.5h-8z`, fill: c }));
+    const label = new Date(e.t * 1000).toLocaleString(undefined, tzOpt({ month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })) + ": " + e.text;
+    g.appendChild(sv("title", { text: label }));
+    // a wider invisible line makes it easy to hover or tap
+    const hit = sv("line", { x1: px, x2: px, y1: top, y2: bottom, stroke: "transparent", "stroke-width": 10 });
+    if (det) { hit.addEventListener("pointerenter", (ev) => { if (ev.pointerType === "mouse") det.set(label); }); hit.addEventListener("click", () => det.set(label)); }
+    g.appendChild(hit);
+    svg.appendChild(g);
+  }
+  return list.length;
+}
+
+export const median = (a) => { const s = a.filter((v) => v != null && !isNaN(v)).sort((x, y) => x - y), n = s.length; return n ? (n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2) : null; };
+
+// ---------- last heard is not the same as on the air ----------
+// A spot proves that a receiver decoded the beacon at that time. Whether it's still transmitting is a
+// guess from its rhythm: how often it was heard over the last day, plus a few minutes for reports to arrive.
+export function airStatus(p, now) {
+  const last = (p.totals && p.totals.last) || 0;
+  const age = last ? Math.max(0, now - last) : Infinity;
+  const cyc = (p.cycles || []).filter((t) => t > now - 86400);
+  const gaps = [];
+  for (let i = 1; i < cyc.length; i++) if (cyc[i] - cyc[i - 1] <= 6 * 3600) gaps.push(cyc[i] - cyc[i - 1]);
+  const usual = gaps.length >= 4 ? median(gaps) : null;
+  const allow = usual ? Math.max(900, usual * 2 + 360) : 2400;
+  const every = usual ? (usual <= 240 ? "every few minutes" : "every ~" + Math.round(usual / 60) + " min") : null;
+  const caveat = " A spot shows that a receiver decoded the beacon at that moment. It can't show the transmitter is running right now: reports reach the database a few minutes late, and many beacons skip cycles or hop bands.";
+  let state, label, verdict;
+  if (!last) { state = "off"; label = "Not heard in the " + rangeText(); verdict = "No receiver reported it in the " + rangeText() + "."; }
+  else if (age <= allow) { state = "on"; label = "Heard " + ago(age); verdict = "Probably transmitting: heard " + ago(age) + (every ? ", in step with its usual rhythm (" + every + " over the last day)." : "."); }
+  else if (age < 6 * 3600) { state = "warm"; label = "Not heard for " + ago(age).replace(" ago", ""); verdict = "Overdue: last heard " + ago(age) + (every ? ", but it's usually heard " + every + "." : ".") + " It may have stopped, or the bands it uses may be closed."; }
+  else { state = "off"; label = "Last heard " + ago(age); verdict = "Probably off the air: last heard " + ago(age) + "."; }
+  return { state, label, verdict, every, usual, age, last, why: verdict + caveat };
+}
+
+// ---------- Maidenhead squares ----------
+export function grid4(lat, lon) {
+  const x = Math.min(359.999, Math.max(0, lon + 180)), y = Math.min(179.999, Math.max(0, lat + 90));
+  return String.fromCharCode(65 + Math.floor(x / 20), 65 + Math.floor(y / 10)) + Math.floor((x % 20) / 2) + Math.floor(y % 10);
+}
+// A 4-character square as a GeoJSON polygon (clockwise, as d3-geo expects for a small area).
+export function gridBox(g) {
+  g = String(g).toUpperCase();
+  const lon0 = (g.charCodeAt(0) - 65) * 20 - 180 + (+g[2]) * 2, lat0 = (g.charCodeAt(1) - 65) * 10 - 90 + (+g[3]);
+  return { type: "Polygon", coordinates: [[[lon0, lat0], [lon0, lat0 + 1], [lon0 + 2, lat0 + 1], [lon0 + 2, lat0], [lon0, lat0]]] };
+}
+
 // Hours east of UTC for this browser, rounded the same way the existing heat map does.
 export const tzOffsetH = () => (PREF.utc ? 0 : Math.round(-new Date().getTimezoneOffset() / 60));
 export const localHour = (utcH) => (((utcH + tzOffsetH()) % 24) + 24) % 24;
